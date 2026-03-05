@@ -1,0 +1,1608 @@
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  runApp(const BouleAktionApp());
+}
+
+/// =====================
+/// THEME (schwarz/rot/weiß, atzig)
+/// =====================
+class BouleAktionApp extends StatelessWidget {
+  const BouleAktionApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const black = Color(0xFF0B0B0B);
+    const red = Color(0xFFE10600);
+    const white = Color(0xFFF5F5F5);
+
+    final theme = ThemeData(
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: black,
+      colorScheme: const ColorScheme.dark(
+        primary: red,
+        secondary: red,
+        surface: Color(0xFF121212),
+        onPrimary: white,
+        onSurface: white,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: black,
+        foregroundColor: white,
+        elevation: 0,
+      ),
+      cardTheme: CardThemeData(
+        color: const Color(0xFF121212),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        elevation: 0,
+      ),
+      textTheme: const TextTheme(
+        headlineSmall: TextStyle(fontWeight: FontWeight.w800),
+        titleLarge: TextStyle(fontWeight: FontWeight.w800),
+      ),
+      useMaterial3: true,
+    );
+
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Antifaschistische Boule Aktion',
+      theme: theme,
+      home: const BootScreen(),
+    );
+  }
+}
+
+/// =====================
+/// MODELS
+/// =====================
+class Player {
+  final String id;
+  final String name;
+
+  Player({required this.id, required this.name});
+
+  Map<String, dynamic> toJson() => {"id": id, "name": name};
+
+  static Player fromJson(Map<String, dynamic> j) =>
+      Player(id: j["id"], name: j["name"]);
+}
+
+enum DrinkType { none, pastis, bier }
+
+String drinkLabel(DrinkType t) {
+  switch (t) {
+    case DrinkType.pastis:
+      return "Pastis";
+    case DrinkType.bier:
+      return "Bier";
+    case DrinkType.none:
+    default:
+      return "Nix";
+  }
+}
+
+IconData drinkIcon(DrinkType t) {
+  switch (t) {
+    case DrinkType.pastis:
+      return Icons.local_bar_rounded;
+    case DrinkType.bier:
+      return Icons.sports_bar_rounded;
+    case DrinkType.none:
+    default:
+      return Icons.block_rounded;
+  }
+}
+
+class MatchRecord {
+  final String id;
+  final DateTime date;
+  final String playerAId;
+  final String playerBId;
+  final int scoreA;
+  final int scoreB;
+  final String winnerId; // player id
+  final Map<String, DrinkType> drinks; // playerId -> drink
+  final List<String> rallies; // log of scoring actions (e.g. "A +2 -> 5:3")
+
+  MatchRecord({
+    required this.id,
+    required this.date,
+    required this.playerAId,
+    required this.playerBId,
+    required this.scoreA,
+    required this.scoreB,
+    required this.winnerId,
+    required this.drinks,
+    required this.rallies,
+  });
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "date": date.toIso8601String(),
+        "playerAId": playerAId,
+        "playerBId": playerBId,
+        "scoreA": scoreA,
+        "scoreB": scoreB,
+        "winnerId": winnerId,
+        "drinks": drinks.map((k, v) => MapEntry(k, v.name)),
+        "rallies": rallies,
+      };
+
+  static MatchRecord fromJson(Map<String, dynamic> j) {
+    final Map<String, dynamic> dj = (j["drinks"] ?? {}) as Map<String, dynamic>;
+    final drinks = dj.map((k, v) => MapEntry(k, DrinkType.values.byName(v)));
+    final List<dynamic> rj = (j["rallies"] ?? []) as List<dynamic>;
+    final rallies = rj.map((e) => e.toString()).toList();
+
+    return MatchRecord(
+      id: j["id"],
+      date: DateTime.parse(j["date"]),
+      playerAId: j["playerAId"],
+      playerBId: j["playerBId"],
+      scoreA: j["scoreA"],
+      scoreB: j["scoreB"],
+      winnerId: j["winnerId"],
+      drinks: drinks,
+      rallies: rallies,
+    );
+  }
+}
+
+/// =====================
+/// STORAGE (SharedPreferences, JSON)
+/// =====================
+class LocalStore {
+  static const _playersKey = "players_v1";
+  static const _matchesKey = "matches_v1";
+
+  static Future<List<Player>> loadPlayers() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_playersKey);
+    if (raw == null) return [];
+    final List data = jsonDecode(raw);
+    return data.map((e) => Player.fromJson(e)).toList();
+  }
+
+  static Future<void> savePlayers(List<Player> players) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = jsonEncode(players.map((p) => p.toJson()).toList());
+    await prefs.setString(_playersKey, raw);
+  }
+
+  static Future<List<MatchRecord>> loadMatches() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_matchesKey);
+    if (raw == null) return [];
+    final List data = jsonDecode(raw);
+    return data.map((e) => MatchRecord.fromJson(e)).toList();
+  }
+
+  static Future<void> saveMatches(List<MatchRecord> matches) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = jsonEncode(matches.map((m) => m.toJson()).toList());
+    await prefs.setString(_matchesKey, raw);
+  }
+}
+
+/// =====================
+/// BOOT (lädt Daten einmal)
+/// =====================
+class BootScreen extends StatefulWidget {
+  const BootScreen({super.key});
+
+  @override
+  State<BootScreen> createState() => _BootScreenState();
+}
+
+class _BootScreenState extends State<BootScreen> {
+  late Future<_AppState> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<_AppState> _load() async {
+    final players = await LocalStore.loadPlayers();
+    final matches = await LocalStore.loadMatches();
+    return _AppState(players: players, matches: matches);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<_AppState>(
+      future: _future,
+      builder: (context, snap) {
+        if (!snap.hasData) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        return AppShell(state: snap.data!);
+      },
+    );
+  }
+}
+
+class _AppState {
+  List<Player> players;
+  List<MatchRecord> matches;
+
+  _AppState({required this.players, required this.matches});
+}
+
+/// =====================
+/// APP SHELL (Tabs)
+/// =====================
+class AppShell extends StatefulWidget {
+  final _AppState state;
+  const AppShell({super.key, required this.state});
+
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  int index = 0;
+
+  Future<void> _persist() async {
+    await LocalStore.savePlayers(widget.state.players);
+    await LocalStore.saveMatches(widget.state.matches);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      HomeTab(
+        players: widget.state.players,
+        matches: widget.state.matches,
+        onStartMatch: _openNewMatch,
+      ),
+      LeaderboardTab(players: widget.state.players, matches: widget.state.matches),
+      HistoryTab(
+        players: widget.state.players,
+        matches: widget.state.matches,
+        onDelete: (id) async {
+          setState(() {
+            widget.state.matches.removeWhere((m) => m.id == id);
+          });
+          await _persist();
+        },
+      ),
+      DrinksTab(players: widget.state.players, matches: widget.state.matches),
+    WikiTab(),];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          children: [
+            Hero(
+              tag: "logo",
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  "assets/logo.jpg",
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Text("Antifaschistische Boule Aktion"),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: "Saison reset",
+            icon: const Icon(Icons.restart_alt_rounded),
+            onPressed: () async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text("Saison zurücksetzen?"),
+                  content: const Text(
+                    "Das löscht alle gespeicherten Spiele (Historie, Tabelle, Drink-Counter). Spieler bleiben erhalten.",
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text("Abbrechen"),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text("Reset"),
+                    ),
+                  ],
+                ),
+              );
+              if (ok != true) return;
+
+              setState(() {
+                widget.state.matches.clear();
+              });
+              await _persist();
+            },
+          ),
+        ],
+      ),
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        child: pages[index],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: index,
+        onDestinationSelected: (i) => setState(() => index = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_rounded), label: "Home"),
+          NavigationDestination(icon: Icon(Icons.emoji_events_rounded), label: "Tabelle"),
+          NavigationDestination(icon: Icon(Icons.history_rounded), label: "Historie"),
+          NavigationDestination(icon: Icon(Icons.local_bar_rounded), label: "Drinks"),
+          NavigationDestination(icon: Icon(Icons.menu_book_rounded), label: "Wiki"),
+        ],
+      ),
+      floatingActionButton: index == 0
+          ? FloatingActionButton.extended(
+              onPressed: _openNewMatch,
+              icon: const Icon(Icons.sports_handball_rounded),
+              label: const Text("Neues Spiel"),
+            )
+          : null,
+    );
+  }
+
+  Future<void> _openNewMatch() async {
+    final result = await Navigator.of(context).push<_NewMatchResult>(
+      MaterialPageRoute(
+        builder: (_) => NewMatchScreen(players: widget.state.players),
+      ),
+    );
+
+    if (result == null) return;
+
+    setState(() {
+      widget.state.players = result.players;
+    });
+    await LocalStore.savePlayers(widget.state.players);
+
+    if (!mounted) return;
+    final matchFinished = await Navigator.of(context).push<MatchRecord>(
+      MaterialPageRoute(
+        builder: (_) => MatchPlayScreen(
+          players: widget.state.players,
+          playerAId: result.playerAId,
+          playerBId: result.playerBId,
+        ),
+      ),
+    );
+
+    if (matchFinished == null) return;
+
+    setState(() {
+      widget.state.matches.insert(0, matchFinished);
+    });
+    await _persist();
+  }
+}
+
+/// =====================
+/// HOME TAB
+/// =====================
+class HomeTab extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final VoidCallback onStartMatch;
+
+  const HomeTab({
+    super.key,
+    required this.players,
+    required this.matches,
+    required this.onStartMatch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final totalMatches = matches.length;
+    final uniquePlayers = players.length;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("Auf Schweine Werfen",
+                          style: Theme.of(context).textTheme.titleLarge),
+                      const SizedBox(height: 6),
+                      Text("$totalMatches Spiele • $uniquePlayers Spieler"),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: onStartMatch,
+                        icon: const Icon(Icons.sports_handball_rounded),
+                        label: const Text("Spiel starten"),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Hero(
+                  tag: "logo",
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Image.asset(
+                      "assets/logo.jpg",
+                      width: 96,
+                      height: 96,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Letzte Spiele",
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (matches.isEmpty)
+                  const Text("Noch keine Spiele gespeichert. Zeit wird’s.")
+                else
+                  ...matches.take(5).map((m) {
+                    final a = players.firstWhere((p) => p.id == m.playerAId,
+                        orElse: () => Player(id: "?", name: "Unbekannt"));
+                    final b = players.firstWhere((p) => p.id == m.playerBId,
+                        orElse: () => Player(id: "?", name: "Unbekannt"));
+                    final winner = (m.winnerId == a.id) ? a.name : b.name;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        children: [
+                          Expanded(child: Text("${a.name} vs ${b.name}")),
+                          Text("${m.scoreA}:${m.scoreB}",
+                              style: const TextStyle(fontWeight: FontWeight.w800)),
+                          const SizedBox(width: 10),
+                          Icon(
+                            Icons.emoji_events_rounded,
+                            size: 18,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(winner),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// =====================
+/// NEW MATCH SCREEN (Spieler wählen / erstellen)
+/// =====================
+class _NewMatchResult {
+  final List<Player> players;
+  final String playerAId;
+  final String playerBId;
+
+  _NewMatchResult({
+    required this.players,
+    required this.playerAId,
+    required this.playerBId,
+  });
+}
+
+class NewMatchScreen extends StatefulWidget {
+  final List<Player> players;
+  const NewMatchScreen({super.key, required this.players});
+
+  @override
+  State<NewMatchScreen> createState() => _NewMatchScreenState();
+}
+
+class _NewMatchScreenState extends State<NewMatchScreen> {
+  late List<Player> localPlayers;
+  String? aId;
+  String? bId;
+
+  @override
+  void initState() {
+    super.initState();
+    localPlayers = [...widget.players];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Neues Spiel"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Spieler wählen",
+                      style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 12),
+                  _playerPicker(
+                    label: "Team A",
+                    value: aId,
+                    onChanged: (v) => setState(() => aId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  _playerPicker(
+                    label: "Team B",
+                    value: bId,
+                    onChanged: (v) => setState(() => bId = v),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: (aId != null && bId != null && aId != bId)
+                              ? () {
+                                  Navigator.of(context).pop(
+                                    _NewMatchResult(
+                                      players: localPlayers,
+                                      playerAId: aId!,
+                                      playerBId: bId!,
+                                    ),
+                                  );
+                                }
+                              : null,
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: const Text("Los geht’s"),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Spieler hinzufügen",
+                      style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: _addPlayerDialog,
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    label: const Text("Neuer Spieler"),
+                  ),
+                  const SizedBox(height: 10),
+                  Text("Aktuell: ${localPlayers.length} Spieler"),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _playerPicker({
+    required String label,
+    required String? value,
+    required ValueChanged<String?> onChanged,
+  }) {
+    return Row(
+      children: [
+        SizedBox(width: 80, child: Text(label)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: DropdownButtonFormField<String>(
+            value: value,
+            items: localPlayers
+                .map((p) => DropdownMenuItem(value: p.id, child: Text(p.name)))
+                .toList(),
+            onChanged: onChanged,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _addPlayerDialog() async {
+    final controller = TextEditingController();
+    final created = await showDialog<Player>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Neuer Spieler"),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            hintText: "Name",
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text("Abbrechen"),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = controller.text.trim();
+              if (name.isEmpty) return;
+              final p = Player(
+                id: DateTime.now().microsecondsSinceEpoch.toString(),
+                name: name,
+              );
+              Navigator.of(ctx).pop(p);
+            },
+            child: const Text("Hinzufügen"),
+          ),
+        ],
+      ),
+    );
+
+    if (created == null) return;
+    setState(() {
+      localPlayers.add(created);
+    });
+  }
+}
+
+/// =====================
+/// MATCH PLAY (bis 13, Undo, Animation, Drinks am Ende)
+/// =====================
+class MatchPlayScreen extends StatefulWidget {
+  final List<Player> players;
+  final String playerAId;
+  final String playerBId;
+
+  const MatchPlayScreen({
+    super.key,
+    required this.players,
+    required this.playerAId,
+    required this.playerBId,
+  });
+
+  @override
+  State<MatchPlayScreen> createState() => _MatchPlayScreenState();
+}
+
+class _MatchPlayScreenState extends State<MatchPlayScreen> {
+  late Player a;
+  late Player b;
+
+  int scoreA = 0;
+  int scoreB = 0;
+
+  final List<List<int>> history = [];
+  final List<String> rallyLog = [];
+
+  bool finished = false; // reached 13, but can still correct
+  Player? winner;
+
+  @override
+  void initState() {
+    super.initState();
+    a = widget.players.firstWhere((p) => p.id == widget.playerAId);
+    b = widget.players.firstWhere((p) => p.id == widget.playerBId);
+    _recomputeWinner();
+  }
+
+  void _pushUndo() {
+    history.add([scoreA, scoreB]);
+  }
+
+  String _scoreStr() => "$scoreA:$scoreB";
+
+  String _teamName(String team) => (team == 'A') ? a.name : b.name;
+
+  void _log(String entry) {
+    rallyLog.add(entry);
+    // keep last 50 to avoid uncontrolled growth
+    if (rallyLog.length > 50) {
+      rallyLog.removeRange(0, rallyLog.length - 50);
+    }
+  }
+
+  String? get _lastRally => rallyLog.isEmpty ? null : rallyLog.last;
+
+  void _recomputeWinner() {
+    if (scoreA >= 13 && scoreB < 13) {
+      finished = true;
+      winner = a;
+      return;
+    }
+    if (scoreB >= 13 && scoreA < 13) {
+      finished = true;
+      winner = b;
+      return;
+    }
+    finished = false;
+    winner = null;
+  }
+
+  void _undo() {
+    if (history.isEmpty) return;
+    final last = history.removeLast();
+    setState(() {
+      scoreA = last[0];
+      scoreB = last[1];
+      _recomputeWinner();
+      _log("Undo → ${_scoreStr()}");
+    });
+  }
+
+  Future<void> _addPointA() async {
+    await _addPoints(team: 'A', delta: 1);
+  }
+
+  Future<void> _addPointB() async {
+    await _addPoints(team: 'B', delta: 1);
+  }
+
+  Future<void> _addPoints({required String team, required int delta}) async {
+    if (delta <= 0) return;
+    if (scoreA >= 13 || scoreB >= 13) return;
+
+    _pushUndo();
+    setState(() {
+      if (team == 'A') {
+        scoreA = (scoreA + delta).clamp(0, 13);
+      } else {
+        scoreB = (scoreB + delta).clamp(0, 13);
+      }
+      _recomputeWinner();
+      _log("${_teamName(team)} +$delta → ${_scoreStr()}");
+    });
+  }
+
+  void _subPointA() {
+    if (scoreA <= 0) return;
+    _pushUndo();
+    setState(() {
+      scoreA--;
+      _recomputeWinner();
+      _log("${a.name} -1 → ${_scoreStr()}");
+    });
+  }
+
+  void _subPointB() {
+    if (scoreB <= 0) return;
+    _pushUndo();
+    setState(() {
+      scoreB--;
+      _recomputeWinner();
+      _log("${b.name} -1 → ${_scoreStr()}");
+    });
+  }
+
+  Future<void> _quickAddMenu(String team) async {
+    if (scoreA >= 13 || scoreB >= 13) return;
+
+    final delta = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                "${team == 'A' ? a.name : b.name}: Punkte hinzufügen",
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(1), child: const Text("+1")),
+              const SizedBox(height: 10),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(2), child: const Text("+2")),
+              const SizedBox(height: 10),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(3), child: const Text("+3")),
+              const SizedBox(height: 10),
+              OutlinedButton(onPressed: () => Navigator.of(ctx).pop(null), child: const Text("Abbrechen")),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+    if (delta == null) return;
+    await _addPoints(team: team, delta: delta);
+  }
+
+  Future<void> _finalizeMatch() async {
+    if (!finished || winner == null) return;
+    await _finishMatch(winner: winner!);
+  }
+
+  Future<void> _finishMatch({required Player winner}) async {
+    final drinks = await Navigator.of(context).push<Map<String, DrinkType>>(
+      MaterialPageRoute(
+        builder: (_) => DrinksPickScreen(a: a, b: b),
+      ),
+    );
+
+    if (!mounted) return;
+
+    final record = MatchRecord(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      date: DateTime.now(),
+      playerAId: a.id,
+      playerBId: b.id,
+      scoreA: scoreA,
+      scoreB: scoreB,
+      winnerId: winner.id,
+      drinks: drinks ??
+          {
+            a.id: DrinkType.none,
+            b.id: DrinkType.none,
+          },
+      rallies: List<String>.from(rallyLog),
+    );
+
+    Navigator.of(context).pop(record);
+  }
+
+  Future<bool> _confirmExit() async {
+    // If nothing happened, allow back without drama
+    final changed = (scoreA != 0 || scoreB != 0 || rallyLog.isNotEmpty);
+    if (!changed) return true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Match abbrechen?"),
+        content: const Text(
+          "Das Spiel wird nicht gespeichert.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text("Weiterspielen"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text("Abbrechen"),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      if (!mounted) return true;
+      Navigator.of(context).pop(); // returns null -> not saved
+      return false;
+    }
+
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final winnerNow = winner?.name;
+
+    return WillPopScope(
+      onWillPop: _confirmExit,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text("${a.name} vs ${b.name}"),
+          actions: [
+            IconButton(
+              tooltip: "Abbrechen",
+              onPressed: () async {
+                await _confirmExit();
+              },
+              icon: const Icon(Icons.close_rounded),
+            ),
+            IconButton(
+              tooltip: "Undo",
+              onPressed: history.isEmpty ? null : _undo,
+              icon: const Icon(Icons.undo_rounded),
+            ),
+          ],
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              if (winnerNow != null) ...[
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Icon(Icons.emoji_events_rounded,
+                            color: Theme.of(context).colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            "13 erreicht. $winnerNow führt. Du kannst noch korrigieren.",
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        FilledButton.tonal(
+                          onPressed: _finalizeMatch,
+                          child: const Text("Drinks"),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (_lastRally != null) ...[
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Icon(Icons.notes_rounded,
+                            color: Theme.of(context).colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            "Letzte Aufnahme: ${_lastRally!}",
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _scoreCard(
+                        name: a.name,
+                        score: scoreA,
+                        onPlus: _addPointA,
+                        onPlusLong: () => _quickAddMenu('A'),
+                        onMinus: _subPointA,
+                        isLeading: scoreA > scoreB,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _scoreCard(
+                        name: b.name,
+                        score: scoreB,
+                        onPlus: _addPointB,
+                        onPlusLong: () => _quickAddMenu('B'),
+                        onMinus: _subPointB,
+                        isLeading: scoreB > scoreA,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                "Bis 13 Punkte. Undo rettet Leben.",
+                style: TextStyle(color: Colors.white.withOpacity(0.75)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _scoreCard({
+    required String name,
+    required int score,
+    required Future<void> Function() onPlus,
+    required Future<void> Function() onPlusLong,
+    required VoidCallback onMinus,
+    required bool isLeading,
+  }) {
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return AnimatedScale(
+      duration: const Duration(milliseconds: 180),
+      scale: isLeading ? 1.02 : 1.0,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Text(name, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 14),
+              Expanded(
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    transitionBuilder: (child, anim) => ScaleTransition(
+                      scale: anim,
+                      child: FadeTransition(opacity: anim, child: child),
+                    ),
+                    child: Text(
+                      "$score",
+                      key: ValueKey(score),
+                      style: TextStyle(
+                        fontSize: 72,
+                        fontWeight: FontWeight.w900,
+                        color: score >= 13 ? primary : Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: onMinus,
+                      icon: const Icon(Icons.remove_rounded),
+                      label: const Text("-1"),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GestureDetector(
+                      onLongPress: () => onPlusLong(),
+                      child: FilledButton.icon(
+                        onPressed: onPlus,
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text("+1"),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// =====================
+/// DRINK PICK (am Match-Ende)
+/// =====================
+class DrinksPickScreen extends StatefulWidget {
+  final Player a;
+  final Player b;
+  const DrinksPickScreen({super.key, required this.a, required this.b});
+
+  @override
+  State<DrinksPickScreen> createState() => _DrinksPickScreenState();
+}
+
+class _DrinksPickScreenState extends State<DrinksPickScreen> {
+  DrinkType aDrink = DrinkType.none;
+  DrinkType bDrink = DrinkType.none;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text("Drinks eintragen")),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Was wurde getrunken?",
+                      style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 14),
+                  _drinkRow(widget.a.name, aDrink,
+                      (v) => setState(() => aDrink = v)),
+                  const SizedBox(height: 12),
+                  _drinkRow(widget.b.name, bDrink,
+                      (v) => setState(() => bDrink = v)),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop({
+                        widget.a.id: aDrink,
+                        widget.b.id: bDrink,
+                      });
+                    },
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text("Speichern"),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _drinkRow(
+      String name, DrinkType current, ValueChanged<DrinkType> onChanged) {
+    return Row(
+      children: [
+        Expanded(child: Text(name)),
+        const SizedBox(width: 12),
+        SegmentedButton<DrinkType>(
+          segments: const [
+            ButtonSegment(
+                value: DrinkType.none,
+                label: Text("Nix"),
+                icon: Icon(Icons.block_rounded)),
+            ButtonSegment(
+                value: DrinkType.bier,
+                label: Text("Bier"),
+                icon: Icon(Icons.sports_bar_rounded)),
+            ButtonSegment(
+                value: DrinkType.pastis,
+                label: Text("Pastis"),
+                icon: Icon(Icons.local_bar_rounded)),
+          ],
+          selected: {current},
+          onSelectionChanged: (set) => onChanged(set.first),
+        ),
+      ],
+    );
+  }
+}
+
+/// =====================
+/// LEADERBOARD (ewige Tabelle)
+/// =====================
+class LeaderboardTab extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+
+  const LeaderboardTab({super.key, required this.players, required this.matches});
+
+  @override
+  Widget build(BuildContext context) {
+    final stats = <String, _Stats>{};
+    for (final p in players) {
+      stats[p.id] = _Stats(player: p);
+    }
+
+    for (final m in matches) {
+      final a = stats[m.playerAId];
+      final b = stats[m.playerBId];
+      if (a == null || b == null) continue;
+
+      a.played++;
+      b.played++;
+
+      if (m.winnerId == a.player.id) {
+        a.wins++;
+        b.losses++;
+      } else if (m.winnerId == b.player.id) {
+        b.wins++;
+        a.losses++;
+      }
+    }
+
+    final rows = stats.values.toList()
+      ..sort((x, y) {
+        final winDiff = y.wins.compareTo(x.wins);
+        if (winDiff != 0) return winDiff;
+        return (y.winRate).compareTo(x.winRate);
+      });
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Ewige Tabelle",
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (rows.isEmpty)
+                  const Text("Noch keine Daten.")
+                else
+                  ...rows.asMap().entries.map((e) {
+                    final rank = e.key + 1;
+                    final s = e.value;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 28,
+                            child: Text(
+                              "$rank",
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              s.player.name,
+                              style: const TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          Text("${s.wins}-${s.losses}"),
+                          const SizedBox(width: 12),
+                          Text("${(s.winRate * 100).toStringAsFixed(0)}%"),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Stats {
+  final Player player;
+  int played = 0;
+  int wins = 0;
+  int losses = 0;
+
+  _Stats({required this.player});
+
+  double get winRate => played == 0 ? 0.0 : wins / played;
+}
+
+/// =====================
+/// HISTORY (alle Matches, löschen)
+/// =====================
+class HistoryTab extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final Future<void> Function(String matchId) onDelete;
+
+  const HistoryTab({
+    super.key,
+    required this.players,
+    required this.matches,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Historie", style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (matches.isEmpty)
+                  const Text("Noch keine Spiele gespeichert.")
+                else
+                  ...matches.map((m) {
+                    final a = players.firstWhere((p) => p.id == m.playerAId,
+                        orElse: () => Player(id: "?", name: "Unbekannt"));
+                    final b = players.firstWhere((p) => p.id == m.playerBId,
+                        orElse: () => Player(id: "?", name: "Unbekannt"));
+                    final winnerName = m.winnerId == a.id ? a.name : b.name;
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white.withOpacity(0.08)),
+                        ),
+                        child: ListTile(
+                          title: Text("${a.name} vs ${b.name}"),
+                          subtitle: Text(
+                            "${_fmtDate(m.date)} • Winner: $winnerName"
+                            "${(m.rallies.isNotEmpty) ? "\nLetzte Aufnahme: ${m.rallies.last}" : ""}",
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text("${m.scoreA}:${m.scoreB}",
+                                  style: const TextStyle(fontWeight: FontWeight.w900)),
+                              const SizedBox(width: 10),
+                              IconButton(
+                                tooltip: "Löschen",
+                                onPressed: () => onDelete(m.id),
+                                icon: const Icon(Icons.delete_outline_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _fmtDate(DateTime d) {
+  String two(int x) => x.toString().padLeft(2, "0");
+  return "${two(d.day)}.${two(d.month)}.${d.year} ${two(d.hour)}:${two(d.minute)}";
+}
+
+/// =====================
+/// DRINKS TAB (ewiger Counter)
+/// =====================
+class DrinksTab extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+
+  const DrinksTab({super.key, required this.players, required this.matches});
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = <String, _DrinkCount>{};
+    for (final p in players) {
+      counts[p.id] = _DrinkCount(player: p);
+    }
+
+    for (final m in matches) {
+      for (final entry in m.drinks.entries) {
+        final c = counts[entry.key];
+        if (c == null) continue;
+        switch (entry.value) {
+          case DrinkType.pastis:
+            c.pastis++;
+            break;
+          case DrinkType.bier:
+            c.bier++;
+            break;
+          case DrinkType.none:
+            c.nix++;
+            break;
+        }
+      }
+    }
+
+    final rows = counts.values.toList()
+      ..sort((a, b) => (b.pastis + b.bier).compareTo(a.pastis + a.bier));
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Ewiger Drink-Counter",
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (rows.isEmpty)
+                  const Text("Noch keine Daten.")
+                else
+                  ...rows.map((r) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(r.player.name,
+                                style: const TextStyle(fontWeight: FontWeight.w800)),
+                          ),
+                          _pill(context, Icons.local_bar_rounded, "${r.pastis}"),
+                          const SizedBox(width: 8),
+                          _pill(context, Icons.sports_bar_rounded, "${r.bier}"),
+                          const SizedBox(width: 8),
+                          _pill(context, Icons.block_rounded, "${r.nix}"),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _pill(BuildContext context, IconData icon, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.06),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 6),
+          Text(text, style: const TextStyle(fontWeight: FontWeight.w800)),
+        ],
+      ),
+    );
+  }
+}
+
+class _DrinkCount {
+  final Player player;
+  int pastis = 0;
+  int bier = 0;
+  int nix = 0;
+
+  _DrinkCount({required this.player});
+}
+/// =====================
+/// WIKI TAB (Boule Begriffe)
+/// =====================
+class WikiTab extends StatelessWidget {
+  WikiTab({super.key});
+
+  final List<_WikiEntry> entries = [
+    _WikiEntry(
+      term: "Duplette",
+      short: "Zwei Kugeln pro Spieler*in. Doppelter Ärger, doppelte Liebe.",
+      details:
+          "In der Duplette hat jede Person zwei Kugeln. Oft die Einsteiger-Disziplin: übersichtlich, schnell, trotzdem taktisch.\n\nPro-Tipp: Wenn du nur zwei Kugeln hast, ist jede Entscheidung eine Weltanschauung.",
+    ),
+    _WikiEntry(
+      term: "Tête-à-tête",
+      short: "Eins gegen eins. Egos, Präzision, Drama.",
+      details:
+          "Jede Person spielt allein (meist 3 Kugeln). Fehler fühlen sich doppelt so persönlich an, Siege auch.",
+    ),
+    _WikiEntry(
+      term: "Triplette",
+      short: "Drei pro Team. Teamwork oder Chaos — beides ist Tradition.",
+      details:
+          "Typisch: 3v3 mit je 2 Kugeln pro Person. Rollen verteilen (Leger/Schießer/Mix) macht plötzlich Sinn.",
+    ),
+    _WikiEntry(
+      term: "Cochonnet (Schweinchen)",
+      short: "Das kleine Ziel. Alle tun so, als wäre es unschuldig.",
+      details:
+          "Das Cochonnet ist die kleine Holzkugel (oder Kunststoff), auf die gelegt/geschossen wird. Ohne Schweinchen kein Spiel — ohne Streit auch nicht.",
+    ),
+    _WikiEntry(
+      term: "Mêlée",
+      short: "Zufallsteams. Freundschaften werden getestet.",
+      details:
+          "Teams werden gelost und oft nach jeder Aufnahme neu gemischt. Sehr gut für Turniere und soziale Durchmischung.",
+    ),
+    _WikiEntry(
+      term: "Legen (Pointing)",
+      short: "Kugel so nah ans Schweinchen wie möglich. Zen-Moment oder Wutanfall.",
+      details:
+          "Der 'Leger' versucht, die Kugel kontrolliert zu platzieren (Rollen, Halbbogen, hoher Bogen). Ziel: Punkt holen oder Gegner blockieren.",
+    ),
+    _WikiEntry(
+      term: "Schießen (Shooting)",
+      short: "Gegnerkugel wegknallen. Applaus garantiert.",
+      details:
+          "Der 'Schießer' entfernt gegnerische Kugeln oder spielt einen Carreau. Risiko: spektakulär daneben ist auch spektakulär.",
+    ),
+    _WikiEntry(
+      term: "Carreau",
+      short: "Königsklasse: triffst die Kugel und deine bleibt auf deren Platz.",
+      details:
+          "Beim idealen Carreau ersetzt deine Kugel die getroffene gegnerische Kugel (die fliegt raus). Das ist die Sorte Moment, über die man Wochen spricht.",
+    ),
+    _WikiEntry(
+      term: "Biberon",
+      short: "Kugel direkt an der Sau. Schwer wegzukriegen.",
+      details:
+          "Ein Biberon liegt quasi am Cochonnet. Gegnerische Optionen: perfektes Schießen — oder sehr kreative Ausreden.",
+    ),
+    _WikiEntry(
+      term: "Fanny",
+      short: "0 zu 13 verlieren. Traditionell: 'Fanny küssen'.",
+      details:
+          "Je nach Region/Gruppe muss die Fanny (meist ein Bild/Logo) geküsst werden. Bei euch vielleicht eher: solidarische Umarmung und Pastis.",
+    ),
+    _WikiEntry(
+      term: "Terrain",
+      short: "Der Platz. Unebenheit ist kein Bug, ist Feature.",
+      details:
+          "Boule liebt Schotter, Wurzeln, Löcher, Kanten. Wer 'perfekten Boden' will, hat Petanque nicht verstanden (oder spielt Hallensport).",
+    ),
+    _WikiEntry(
+      term: "Aufnahme (Mène)",
+      short: "Eine Runde bis alle Kugeln gespielt sind.",
+      details:
+          "Eine Aufnahme endet, wenn beide Teams alle Kugeln geworfen haben. Danach werden Punkte gezählt — und Geschichten erfunden.",
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Boule Wiki", style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  "Fachbegriffe um mit den Boule-Atzen mithalten zu können!",
+                  style: TextStyle(color: Colors.white.withOpacity(0.75)),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ...entries.map(
+          (e) => Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Card(
+              child: ExpansionTile(
+                collapsedIconColor: Theme.of(context).colorScheme.primary,
+                iconColor: Theme.of(context).colorScheme.primary,
+                title: Text(e.term, style: const TextStyle(fontWeight: FontWeight.w900)),
+                subtitle: Text(e.short),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                children: [Text(e.details)],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WikiEntry {
+  final String term;
+  final String short;
+  final String details;
+
+  const _WikiEntry({required this.term, required this.short, required this.details});
+}
