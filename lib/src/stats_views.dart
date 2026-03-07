@@ -47,7 +47,30 @@ class LeaderboardTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: "Tabelle kopieren",
+                      onPressed: () => _copyTextToClipboard(
+                        context,
+                        text: _buildLeaderboardShareText(
+                          seasonName: title.replaceFirst("Ewige Tabelle: ", ""),
+                          players: players,
+                          matches: matches,
+                        ),
+                        successMessage:
+                            "Ewige Tabelle in die Zwischenablage gejagt.",
+                      ),
+                      icon: const Icon(Icons.ios_share_rounded),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 10,
@@ -254,6 +277,18 @@ class MatchDetailScreen extends StatelessWidget {
       appBar: AppBar(
         title: Text("${playerA.name} vs ${playerB.name}"),
         actions: [
+          IconButton(
+            tooltip: "Match kopieren",
+            onPressed: () => _copyTextToClipboard(
+              context,
+              text: _buildMatchShareText(
+                match: match,
+                players: players,
+              ),
+              successMessage: "Match-Details in die Zwischenablage gejagt.",
+            ),
+            icon: const Icon(Icons.ios_share_rounded),
+          ),
           IconButton(
             tooltip: "Nachbearbeiten",
             onPressed: () async {
@@ -906,6 +941,22 @@ class PlayerDetailScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text(player.name),
+        actions: [
+          IconButton(
+            tooltip: "Profil kopieren",
+            onPressed: () => _copyTextToClipboard(
+              context,
+              text: _buildPlayerShareText(
+                playerId: playerId,
+                players: players,
+                matches: matches,
+              ),
+              successMessage:
+                  "Spieler:innen-Profil in die Zwischenablage gejagt.",
+            ),
+            icon: const Icon(Icons.ios_share_rounded),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),

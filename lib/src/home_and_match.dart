@@ -7,7 +7,11 @@ class HomeTab extends StatelessWidget {
   final String seasonName;
   final List<Player> players;
   final List<MatchRecord> matches;
+  final int targetScore;
+  final bool showIntro;
   final VoidCallback onStartMatch;
+  final VoidCallback onDismissIntro;
+  final VoidCallback onOpenSettings;
   final ValueChanged<MatchRecord> onOpenMatch;
 
   const HomeTab({
@@ -15,7 +19,11 @@ class HomeTab extends StatelessWidget {
     required this.seasonName,
     required this.players,
     required this.matches,
+    required this.targetScore,
+    required this.showIntro,
     required this.onStartMatch,
+    required this.onDismissIntro,
+    required this.onOpenSettings,
     required this.onOpenMatch,
   });
 
@@ -23,10 +31,89 @@ class HomeTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final totalMatches = matches.length;
     final uniquePlayers = players.length;
+    final ranking = _buildLeaderboardStats(players, matches)
+        .where((entry) => entry.played > 0)
+        .toList();
+    final leader = ranking.isEmpty ? null : ranking.first;
+    final mostActive = ranking.isEmpty
+        ? null
+        : ranking.reduce((best, current) {
+            if (current.played != best.played) {
+              return current.played > best.played ? current : best;
+            }
+            final bestLast = best.lastMatchAt;
+            final currentLast = current.lastMatchAt;
+            if (bestLast == null) return current;
+            if (currentLast == null) return best;
+            return currentLast.isAfter(bestLast) ? current : best;
+          });
+    final latestMatch = matches.isEmpty ? null : _sortedMatches(matches).first;
+    final totalPoints = matches.fold<int>(
+      0,
+      (sum, match) => sum + match.scoreA + match.scoreB,
+    );
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (showIntro) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          "Willkommen im Wurfkollektiv",
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: "Hinweis schließen",
+                        onPressed: onDismissIntro,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Hier läuft alles offline-first: Spiele eintragen, Saisons als Bündnisse filtern, Tabellen checken und bei Bedarf Backups ziehen. Kein Cloud-Gehabe, kein Plattformmurks.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _homeInfoPill(
+                        context,
+                        icon: Icons.flag_rounded,
+                        label: "Ziel",
+                        value: "$targetScore Punkte",
+                      ),
+                      _homeInfoPill(
+                        context,
+                        icon: Icons.group_work_rounded,
+                        label: "Saison",
+                        value: seasonName,
+                      ),
+                      _homeInfoPill(
+                        context,
+                        icon: Icons.file_copy_rounded,
+                        label: "Backups",
+                        value: "unter Einstellungen",
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -43,7 +130,9 @@ class HomeTab extends StatelessWidget {
                       const SizedBox(height: 6),
                       Text("Saison: $seasonName"),
                       const SizedBox(height: 4),
-                      Text("$totalMatches Spiele • $uniquePlayers Spieler:innen"),
+                      Text(
+                        "$totalMatches Spiele • $uniquePlayers Spieler:innen • Ziel: $targetScore",
+                      ),
                       const SizedBox(height: 14),
                       FilledButton.icon(
                         onPressed: onStartMatch,
@@ -65,6 +154,113 @@ class HomeTab extends StatelessWidget {
                       fit: BoxFit.cover,
                     ),
                   ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Lagebericht",
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _homeInfoPill(
+                      context,
+                      icon: Icons.sports_handball_rounded,
+                      label: "Spiele",
+                      value: "$totalMatches",
+                    ),
+                    _homeInfoPill(
+                      context,
+                      icon: Icons.groups_rounded,
+                      label: "Spieler:innen",
+                      value: "$uniquePlayers",
+                    ),
+                    _homeInfoPill(
+                      context,
+                      icon: Icons.scatter_plot_rounded,
+                      label: "Punkte",
+                      value: "$totalPoints",
+                    ),
+                  ],
+                ),
+                if (leader != null) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    "Vorne dabei: ${leader.player.name} mit ${leader.wins} Siegen und ${_formatSignedInt(leader.pointDiff)} Punkten.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+                if (mostActive != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    "Gerade am fleißigsten auf dem Platz: ${mostActive.player.name} (${mostActive.played} Spiele).",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+                if (latestMatch != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    "Letzter protokollierter Wurf: ${_fmtDate(latestMatch.date)}",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Schnellaktionen",
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: onStartMatch,
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text("Neues Spiel"),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _copyTextToClipboard(
+                        context,
+                        text: _buildLeaderboardShareText(
+                          seasonName: seasonName,
+                          players: players,
+                          matches: matches,
+                        ),
+                        successMessage:
+                            "Ewige Tabelle in die Zwischenablage gejagt.",
+                      ),
+                      icon: const Icon(Icons.ios_share_rounded),
+                      label: const Text("Tabelle kopieren"),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: onOpenSettings,
+                      icon: const Icon(Icons.settings_rounded),
+                      label: const Text("Einstellungen"),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -147,6 +343,33 @@ class HomeTab extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _homeInfoPill(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withAlpha(20)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Text(
+            "$label $value",
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -358,6 +358,116 @@ String _streakLabel(int streak, {bool compact = false}) {
       : "$count Niederlagen in Folge";
 }
 
+Future<void> _copyTextToClipboard(
+  BuildContext context, {
+  required String text,
+  required String successMessage,
+}) async {
+  await Clipboard.setData(ClipboardData(text: text));
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(successMessage)),
+  );
+}
+
+String _buildLeaderboardShareText({
+  required String seasonName,
+  required List<Player> players,
+  required List<MatchRecord> matches,
+}) {
+  final rows = _buildLeaderboardStats(players, matches)
+      .where((entry) => entry.played > 0)
+      .toList();
+
+  return [
+    "Antifaschistische Boule Aktion",
+    "Ewige Tabelle: $seasonName",
+    "Stand: ${_fmtDate(DateTime.now())}",
+    if (rows.isEmpty)
+      "Noch keine Spiele im Archiv."
+    else
+      ...rows.asMap().entries.map(
+        (entry) {
+          final rank = entry.key + 1;
+          final row = entry.value;
+          final quote = (row.winRate * 100).toStringAsFixed(0);
+          return "$rank. ${row.player.name} ${row.wins}-${row.losses} • "
+              "${_formatSignedInt(row.pointDiff)} Punkte • $quote% • "
+              "Serie ${_streakLabel(row.currentStreak, compact: true)}";
+        },
+      ),
+  ].join("\n");
+}
+
+String _buildMatchShareText({
+  required MatchRecord match,
+  required List<Player> players,
+}) {
+  final playerA = _playerOrUnknown(players, match.playerAId);
+  final playerB = _playerOrUnknown(players, match.playerBId);
+  final winner = match.winnerId == playerA.id ? playerA : playerB;
+  final drinkA = match.drinks[playerA.id] ?? DrinkType.none;
+  final drinkB = match.drinks[playerB.id] ?? DrinkType.none;
+
+  return [
+    "Antifaschistische Boule Aktion",
+    "${playerA.name} vs ${playerB.name}",
+    "Ergebnis: ${match.scoreA}:${match.scoreB}",
+    "Sieger:in: ${winner.name}",
+    "Datum: ${_fmtDate(match.date)}",
+    "Drinks: ${playerA.name} ${drinkLabel(drinkA)} • ${playerB.name} ${drinkLabel(drinkB)}",
+    if (match.rallies.isNotEmpty) "Letzte Aufnahme: ${match.rallies.last}",
+  ].join("\n");
+}
+
+String _buildPlayerShareText({
+  required String playerId,
+  required List<Player> players,
+  required List<MatchRecord> matches,
+}) {
+  final player = _playerOrUnknown(players, playerId);
+  final performance = _buildPlayerPerformanceStats(player, matches);
+  final duels = <String, _HeadToHeadStats>{};
+
+  for (final match in matches.where(
+    (entry) => entry.playerAId == playerId || entry.playerBId == playerId,
+  )) {
+    final opponentId =
+        match.playerAId == playerId ? match.playerBId : match.playerAId;
+    final duel = duels.putIfAbsent(
+      opponentId,
+      () => _HeadToHeadStats(opponent: _playerOrUnknown(players, opponentId)),
+    );
+    duel.played++;
+    if (_didPlayerWin(match, playerId)) {
+      duel.wins++;
+    } else {
+      duel.losses++;
+    }
+  }
+
+  final favoriteOpponent = duels.values.isEmpty
+      ? null
+      : (duels.values.toList()
+        ..sort((a, b) => b.played.compareTo(a.played))).first;
+
+  return [
+    "Antifaschistische Boule Aktion",
+    "Spieler:innen-Profil: ${player.name}",
+    "Spiele: ${performance.played}",
+    "Bilanz: ${performance.wins}-${performance.losses}",
+    "Quote: ${(performance.winRate * 100).toStringAsFixed(0)}%",
+    "Punktedifferenz: ${_formatSignedInt(performance.pointDiff)}",
+    "Aktuelle Serie: ${_streakLabel(performance.currentStreak)}",
+    "Fannys: ${performance.fannyWins} verteilt, ${performance.fannyLosses} kassiert",
+    "30-Tage-Aktivität: ${performance.matchesLast30Days} Spiele",
+    if (favoriteOpponent != null)
+      "Lieblingsgegner:in: ${favoriteOpponent.opponent.name} (${favoriteOpponent.played} Duelle)",
+    if (performance.lastMatchAt != null)
+      "Letzter Wurf: ${_fmtDate(performance.lastMatchAt!)}",
+  ].join("\n");
+}
+
 String _defaultBackupFileName() {
   final now = DateTime.now();
   String two(int x) => x.toString().padLeft(2, "0");

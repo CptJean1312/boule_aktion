@@ -224,6 +224,25 @@ class _AppShellState extends State<_AppShell> {
     await _persist();
   }
 
+  Future<void> _dismissHomeIntro() async {
+    if (widget.state.settings.homeIntroDismissed) return;
+    await _updateSettings(
+      widget.state.settings.copyWith(homeIntroDismissed: true),
+    );
+  }
+
+  Future<void> _showHomeIntroAgain() async {
+    await _updateSettings(
+      widget.state.settings.copyWith(homeIntroDismissed: false),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Home-Intro wieder scharfgestellt. Einmal zurück auf Home."),
+      ),
+    );
+  }
+
   String _buildExportJson() {
     final backup = AppBackupData(
       players: widget.state.players,
@@ -340,7 +359,13 @@ class _AppShellState extends State<_AppShell> {
         seasonName: currentSeason.name,
         players: visiblePlayers,
         matches: visibleMatches,
+        targetScore: widget.state.settings.targetScore,
+        showIntro: !widget.state.settings.homeIntroDismissed,
         onStartMatch: _openNewMatch,
+        onDismissIntro: () {
+          _dismissHomeIntro();
+        },
+        onOpenSettings: _openSettings,
         onOpenMatch: _openMatchDetails,
       ),
       LeaderboardTab(
@@ -605,6 +630,7 @@ class _AppShellState extends State<_AppShell> {
           onResetLocalData: _resetAllLocalData,
           onOpenPlayersManagement: _openPlayersManagement,
           onOpenSeasonsManagement: _openSeasonsManagement,
+          onShowHomeIntroAgain: _showHomeIntroAgain,
         ),
       ),
     );

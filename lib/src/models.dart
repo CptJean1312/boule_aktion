@@ -169,28 +169,33 @@ class AppSettingsData {
   final int targetScore;
   final bool drinksEnabled;
   final bool confirmDialogsEnabled;
+  final bool homeIntroDismissed;
 
   const AppSettingsData({
     required this.targetScore,
     required this.drinksEnabled,
     required this.confirmDialogsEnabled,
+    required this.homeIntroDismissed,
   });
 
   const AppSettingsData.defaults()
       : targetScore = 13,
         drinksEnabled = true,
-        confirmDialogsEnabled = true;
+        confirmDialogsEnabled = true,
+        homeIntroDismissed = false;
 
   AppSettingsData copyWith({
     int? targetScore,
     bool? drinksEnabled,
     bool? confirmDialogsEnabled,
+    bool? homeIntroDismissed,
   }) {
     return AppSettingsData(
       targetScore: targetScore ?? this.targetScore,
       drinksEnabled: drinksEnabled ?? this.drinksEnabled,
       confirmDialogsEnabled:
           confirmDialogsEnabled ?? this.confirmDialogsEnabled,
+      homeIntroDismissed: homeIntroDismissed ?? this.homeIntroDismissed,
     );
   }
 
@@ -198,6 +203,7 @@ class AppSettingsData {
         "targetScore": targetScore,
         "drinksEnabled": drinksEnabled,
         "confirmDialogsEnabled": confirmDialogsEnabled,
+        "homeIntroDismissed": homeIntroDismissed,
       };
 
   static AppSettingsData fromJson(Map<String, dynamic> j) {
@@ -210,6 +216,7 @@ class AppSettingsData {
       targetScore: (parsedTargetScore ?? 13).clamp(1, 99),
       drinksEnabled: j["drinksEnabled"] != false,
       confirmDialogsEnabled: j["confirmDialogsEnabled"] != false,
+      homeIntroDismissed: j["homeIntroDismissed"] == true,
     );
   }
 }

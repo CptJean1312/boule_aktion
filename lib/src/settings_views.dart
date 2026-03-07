@@ -8,6 +8,7 @@ class AppSettingsScreen extends StatefulWidget {
   final Future<void> Function() onResetLocalData;
   final Future<void> Function() onOpenPlayersManagement;
   final Future<void> Function() onOpenSeasonsManagement;
+  final Future<void> Function() onShowHomeIntroAgain;
 
   const AppSettingsScreen({
     super.key,
@@ -18,6 +19,7 @@ class AppSettingsScreen extends StatefulWidget {
     required this.onResetLocalData,
     required this.onOpenPlayersManagement,
     required this.onOpenSeasonsManagement,
+    required this.onShowHomeIntroAgain,
   });
 
   @override
@@ -235,6 +237,23 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                           builder: (_) => AppInfoScreen(settings: _settings),
                         ),
                       );
+                    },
+                  ),
+                  const Divider(),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.waving_hand_rounded),
+                    title: const Text("Home-Intro nochmal anzeigen"),
+                    subtitle: const Text(
+                      "Blendet den kurzen Einstieg auf Home wieder ein, falls das Kollektiv nochmal Orientierung braucht.",
+                    ),
+                    trailing: const Icon(Icons.refresh_rounded),
+                    onTap: () async {
+                      await widget.onShowHomeIntroAgain();
+                      if (!mounted) return;
+                      setState(() {
+                        _settings = widget.getCurrentSettings();
+                      });
                     },
                   ),
                 ],
