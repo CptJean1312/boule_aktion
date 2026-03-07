@@ -17,34 +17,26 @@ class LeaderboardTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stats = <String, _Stats>{};
-    for (final p in players) {
-      stats[p.id] = _Stats(player: p);
-    }
-
-    for (final m in matches) {
-      final a = stats[m.playerAId];
-      final b = stats[m.playerBId];
-      if (a == null || b == null) continue;
-
-      a.played++;
-      b.played++;
-
-      if (m.winnerId == a.player.id) {
-        a.wins++;
-        b.losses++;
-      } else if (m.winnerId == b.player.id) {
-        b.wins++;
-        a.losses++;
-      }
-    }
-
-    final rows = stats.values.toList()
-      ..sort((x, y) {
-        final winDiff = y.wins.compareTo(x.wins);
-        if (winDiff != 0) return winDiff;
-        return (y.winRate).compareTo(x.winRate);
-      });
+    final rows = _buildLeaderboardStats(players, matches);
+    final activeRows = rows.where((entry) => entry.played > 0).toList();
+    final totalPoints = matches.fold<int>(
+      0,
+      (sum, match) => sum + match.scoreA + match.scoreB,
+    );
+    final leader = activeRows.isEmpty ? null : activeRows.first;
+    final mostActive = activeRows.isEmpty
+        ? null
+        : activeRows.reduce((best, current) {
+            if (current.played != best.played) {
+              return current.played > best.played ? current : best;
+            }
+            final bestLast = best.lastMatchAt;
+            final currentLast = current.lastMatchAt;
+            if (bestLast == null) return current;
+            if (currentLast == null) return best;
+            return currentLast.isAfter(bestLast) ? current : best;
+          });
+    final lastMatchAt = matches.isEmpty ? null : _sortedMatches(matches).first.date;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -57,6 +49,64 @@ class LeaderboardTab extends StatelessWidget {
               children: [
                 Text(title, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _overviewPill(
+                      context,
+                      icon: Icons.sports_handball_rounded,
+                      label: "Spiele",
+                      value: "${matches.length}",
+                    ),
+                    _overviewPill(
+                      context,
+                      icon: Icons.groups_rounded,
+                      label: "Spieler:innen",
+                      value: "${players.length}",
+                    ),
+                    _overviewPill(
+                      context,
+                      icon: Icons.scatter_plot_rounded,
+                      label: "Punkte",
+                      value: "$totalPoints",
+                    ),
+                  ],
+                ),
+                if (leader != null) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    "Gerade vorne: ${leader.player.name} mit ${leader.wins} Siegen und ${_formatSignedInt(leader.pointDiff)} Punkten.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+                if (mostActive != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    "Am meisten auf dem Platz: ${mostActive.player.name} mit ${mostActive.played} Spielen.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+                if (lastMatchAt != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    "Letzter protokollierter Wurf: ${_fmtDate(lastMatchAt)}",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Rangliste", style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
                 if (rows.isEmpty)
                   const Text("Noch keine Daten.")
                 else
@@ -64,29 +114,81 @@ class LeaderboardTab extends StatelessWidget {
                     final rank = e.key + 1;
                     final s = e.value;
                     return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 28,
-                            child: Text(
-                              "$rank",
-                              style: TextStyle(
-                                fontWeight: FontWeight.w900,
-                                color: Theme.of(context).colorScheme.primary,
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withAlpha(8),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white.withAlpha(16)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 28,
+                              child: Text(
+                                "$rank",
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
                               ),
                             ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              s.player.name,
-                              style: const TextStyle(fontWeight: FontWeight.w800),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    s.player.name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    s.played == 0
+                                        ? "Noch kein Spiel in dieser Auswahl."
+                                        : "Punkte ${_formatSignedInt(s.pointDiff)} • Serie ${_streakLabel(s.currentStreak, compact: true)} • Fannys ${s.fannyWins}:${s.fannyLosses}",
+                                    style: TextStyle(
+                                      color: Colors.white.withAlpha(180),
+                                    ),
+                                  ),
+                                  if (s.lastMatchAt != null) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      "Letzter Wurf: ${_fmtDate(s.lastMatchAt!)}",
+                                      style: TextStyle(
+                                        color: Colors.white.withAlpha(150),
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
-                          ),
-                          Text("${s.wins}-${s.losses}"),
-                          const SizedBox(width: 12),
-                          Text("${(s.winRate * 100).toStringAsFixed(0)}%"),
-                        ],
+                            const SizedBox(width: 12),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  "${s.wins}-${s.losses}",
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  "${(s.winRate * 100).toStringAsFixed(0)}%",
+                                  style: TextStyle(
+                                    color: Colors.white.withAlpha(180),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   }),
@@ -95,6 +197,33 @@ class LeaderboardTab extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _overviewPill(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withAlpha(20)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Text(
+            "$label $value",
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -713,6 +842,7 @@ class PlayerDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = _playerOrUnknown(players, playerId);
+    final performance = _buildPlayerPerformanceStats(player, matches);
     final playerMatches = _sortedMatches(
       matches
           .where(
@@ -723,7 +853,6 @@ class PlayerDetailScreen extends StatelessWidget {
 
     final headToHeads = <String, _HeadToHeadStats>{};
     final drinks = _PlayerDrinkStats();
-    var wins = 0;
 
     for (final match in playerMatches) {
       final opponentId = match.playerAId == playerId ? match.playerBId : match.playerAId;
@@ -732,12 +861,21 @@ class PlayerDetailScreen extends StatelessWidget {
         opponentId,
         () => _HeadToHeadStats(opponent: opponent),
       );
+      final pointsFor = _pointsForPlayer(match, playerId);
+      final pointsAgainst = _pointsAgainstPlayer(match, playerId);
       stats.played++;
-      if (match.winnerId == playerId) {
+      stats.pointsFor += pointsFor;
+      stats.pointsAgainst += pointsAgainst;
+      if (_didPlayerWin(match, playerId)) {
         stats.wins++;
-        wins++;
+        if (_isFannyResult(winnerScore: pointsFor, loserScore: pointsAgainst)) {
+          stats.fannyWins++;
+        }
       } else {
         stats.losses++;
+        if (_isFannyResult(winnerScore: pointsAgainst, loserScore: pointsFor)) {
+          stats.fannyLosses++;
+        }
       }
       if (stats.lastMatchAt == null || match.date.isAfter(stats.lastMatchAt!)) {
         stats.lastMatchAt = match.date;
@@ -757,8 +895,6 @@ class PlayerDetailScreen extends StatelessWidget {
       }
     }
 
-    final losses = playerMatches.length - wins;
-    final winRate = playerMatches.isEmpty ? 0.0 : wins / playerMatches.length;
     final directDuels = headToHeads.values.toList()
       ..sort((a, b) {
         final playedDiff = b.played.compareTo(a.played);
@@ -822,28 +958,114 @@ class PlayerDetailScreen extends StatelessWidget {
                         context,
                         icon: Icons.sports_handball_rounded,
                         label: "Spiele",
-                        value: "${playerMatches.length}",
+                        value: "${performance.played}",
                       ),
                       _statPill(
                         context,
                         icon: Icons.emoji_events_rounded,
                         label: "Siege",
-                        value: "$wins",
+                        value: "${performance.wins}",
                       ),
                       _statPill(
                         context,
                         icon: Icons.flag_outlined,
                         label: "Niederlagen",
-                        value: "$losses",
+                        value: "${performance.losses}",
                       ),
                       _statPill(
                         context,
                         icon: Icons.percent_rounded,
                         label: "Quote",
-                        value: "${(winRate * 100).toStringAsFixed(0)}%",
+                        value: "${(performance.winRate * 100).toStringAsFixed(0)}%",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.compare_arrows_rounded,
+                        label: "Punkte",
+                        value: _formatSignedInt(performance.pointDiff),
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.bolt_rounded,
+                        label: "Serie",
+                        value: _streakLabel(performance.currentStreak, compact: true),
                       ),
                     ],
                   ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Serien & Aktivität",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _statPill(
+                        context,
+                        icon: Icons.timeline_rounded,
+                        label: "Aktuell",
+                        value: _streakLabel(performance.currentStreak, compact: true),
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.trending_up_rounded,
+                        label: "Beste Siegesserie",
+                        value: "${performance.bestWinStreak}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.trending_down_rounded,
+                        label: "Härteste Durststrecke",
+                        value: "${performance.bestLossStreak}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.sentiment_very_satisfied_rounded,
+                        label: "Fannys verteilt",
+                        value: "${performance.fannyWins}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.sentiment_dissatisfied_rounded,
+                        label: "Fannys kassiert",
+                        value: "${performance.fannyLosses}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.local_fire_department_rounded,
+                        label: "30 Tage",
+                        value: "${performance.matchesLast30Days} Spiele",
+                      ),
+                    ],
+                  ),
+                  if (performance.firstMatchAt != null ||
+                      performance.lastMatchAt != null) ...[
+                    const SizedBox(height: 14),
+                    if (performance.firstMatchAt != null)
+                      Text(
+                        "Erstes protokolliertes Spiel: ${_fmtDate(performance.firstMatchAt!)}",
+                        style: TextStyle(color: Colors.white.withAlpha(190)),
+                      ),
+                    if (performance.lastMatchAt != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        "Letzter protokollierter Wurf: ${_fmtDate(performance.lastMatchAt!)}",
+                        style: TextStyle(color: Colors.white.withAlpha(190)),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -867,6 +1089,8 @@ class PlayerDetailScreen extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       "Bilanz: ${favoriteOpponent.wins}-${favoriteOpponent.losses}"
+                      " • Punkte ${_formatSignedInt(favoriteOpponent.pointDiff)}"
+                      " • Fannys ${favoriteOpponent.fannyWins}:${favoriteOpponent.fannyLosses}"
                       "${favoriteOpponent.lastMatchAt != null ? " • letztes Duell ${_fmtDate(favoriteOpponent.lastMatchAt!)}" : ""}",
                       style: TextStyle(color: Colors.white.withAlpha(190)),
                     ),
@@ -941,25 +1165,31 @@ class PlayerDetailScreen extends StatelessWidget {
                               : () => onOpenMatch(duel.lastMatch!),
                           child: Padding(
                             padding: const EdgeInsets.all(8),
-                            child: Row(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Expanded(
-                                  child: Text(
-                                    duel.opponent.name,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w800,
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        duel.opponent.name,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    Text(
+                                      "${duel.wins}-${duel.losses}",
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ],
                                 ),
+                                const SizedBox(height: 4),
                                 Text(
-                                  "${duel.wins}-${duel.losses}",
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Text(
-                                  "${duel.played} Spiele",
+                                  "${duel.played} Spiele • Punkte ${_formatSignedInt(duel.pointDiff)} • Fannys ${duel.fannyWins}:${duel.fannyLosses}"
+                                  "${duel.lastMatchAt != null ? " • letztes Duell ${_fmtDate(duel.lastMatchAt!)}" : ""}",
                                   style: TextStyle(
                                     color: Colors.white.withAlpha(180),
                                   ),
@@ -1081,10 +1311,16 @@ class _HeadToHeadStats {
   int played = 0;
   int wins = 0;
   int losses = 0;
+  int pointsFor = 0;
+  int pointsAgainst = 0;
+  int fannyWins = 0;
+  int fannyLosses = 0;
   DateTime? lastMatchAt;
   MatchRecord? lastMatch;
 
   _HeadToHeadStats({required this.opponent});
+
+  int get pointDiff => pointsFor - pointsAgainst;
 }
 
 class _PlayerDrinkStats {
@@ -1134,17 +1370,6 @@ class _EmptyStateCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Stats {
-  final Player player;
-  int played = 0;
-  int wins = 0;
-  int losses = 0;
-
-  _Stats({required this.player});
-
-  double get winRate => played == 0 ? 0.0 : wins / played;
 }
 
 /// =====================

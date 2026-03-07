@@ -1028,6 +1028,29 @@ class SeasonsTab extends StatelessWidget {
           final participantNames = season.participantIds.isEmpty
               ? "Alle Spieler:innen"
               : summary.players.map((player) => player.name).join(", ");
+          final ranking = _buildLeaderboardStats(summary.players, summary.matches)
+              .where((entry) => entry.played > 0)
+              .toList();
+          final dominant = ranking.isEmpty ? null : ranking.first;
+          final mostActive = ranking.isEmpty
+              ? null
+              : ranking.reduce((best, current) {
+                  if (current.played != best.played) {
+                    return current.played > best.played ? current : best;
+                  }
+                  final bestLast = best.lastMatchAt;
+                  final currentLast = current.lastMatchAt;
+                  if (bestLast == null) return current;
+                  if (currentLast == null) return best;
+                  return currentLast.isAfter(bestLast) ? current : best;
+                });
+          final totalPoints = summary.matches.fold<int>(
+            0,
+            (sum, match) => sum + match.scoreA + match.scoreB,
+          );
+          final lastMatchAt = summary.matches.isEmpty
+              ? null
+              : _sortedMatches(summary.matches).first.date;
 
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1108,13 +1131,34 @@ class SeasonsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      "${summary.matches.length} Spiele • ${summary.players.length} Spieler:innen",
+                      "${summary.matches.length} Spiele • ${summary.players.length} Spieler:innen • $totalPoints Punkte",
                     ),
                     const SizedBox(height: 6),
                     Text(
                       participantNames,
                       style: TextStyle(color: Colors.white.withAlpha(190)),
                     ),
+                    if (dominant != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        "Vorne dabei: ${dominant.player.name} mit ${dominant.wins} Siegen und ${_formatSignedInt(dominant.pointDiff)} Punkten.",
+                        style: TextStyle(color: Colors.white.withAlpha(170)),
+                      ),
+                    ],
+                    if (mostActive != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        "Am häufigsten auf dem Platz: ${mostActive.player.name} (${mostActive.played} Spiele).",
+                        style: TextStyle(color: Colors.white.withAlpha(170)),
+                      ),
+                    ],
+                    if (lastMatchAt != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        "Letzter Wurf in diesem Bündnis: ${_fmtDate(lastMatchAt)}",
+                        style: TextStyle(color: Colors.white.withAlpha(170)),
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     Text(
                       season.closedAt == null
