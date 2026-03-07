@@ -71,6 +71,34 @@ class Player {
       Player(id: j["id"], name: j["name"]);
 }
 
+class Season {
+  final String id;
+  final String name;
+  final DateTime createdAt;
+  final DateTime? closedAt;
+
+  Season({
+    required this.id,
+    required this.name,
+    required this.createdAt,
+    this.closedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "createdAt": createdAt.toIso8601String(),
+        "closedAt": closedAt?.toIso8601String(),
+      };
+
+  static Season fromJson(Map<String, dynamic> j) => Season(
+        id: j["id"],
+        name: j["name"],
+        createdAt: DateTime.parse(j["createdAt"]),
+        closedAt: j["closedAt"] == null ? null : DateTime.parse(j["closedAt"]),
+      );
+}
+
 enum DrinkType { none, pastis, bier }
 
 String drinkLabel(DrinkType t) {
@@ -158,6 +186,13 @@ class MatchRecord {
 class LocalStore {
   static const _playersKey = "players_v1";
   static const _matchesKey = "matches_v1";
+  static const _seasonsKey = "seasons_v1";
+  static const _currentSeasonIdKey = "current_season_id_v1";
+  static const _matchesSeasonPrefix = "matches_season_";
+
+  static String _matchesSeasonKey(String seasonId) {
+    return "$_matchesSeasonPrefix$seasonId";
+  }
 
   static Future<List<Player>> loadPlayers() async {
     final prefs = await SharedPreferences.getInstance();
@@ -173,6 +208,30 @@ class LocalStore {
     await prefs.setString(_playersKey, raw);
   }
 
+  static Future<List<Season>> loadSeasons() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_seasonsKey);
+    if (raw == null) return [];
+    final List data = jsonDecode(raw);
+    return data.map((e) => Season.fromJson(e)).toList();
+  }
+
+  static Future<void> saveSeasons(List<Season> seasons) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = jsonEncode(seasons.map((s) => s.toJson()).toList());
+    await prefs.setString(_seasonsKey, raw);
+  }
+
+  static Future<String?> loadCurrentSeasonId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_currentSeasonIdKey);
+  }
+
+  static Future<void> saveCurrentSeasonId(String seasonId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_currentSeasonIdKey, seasonId);
+  }
+
   static Future<List<MatchRecord>> loadMatches() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_matchesKey);
@@ -185,6 +244,23 @@ class LocalStore {
     final prefs = await SharedPreferences.getInstance();
     final raw = jsonEncode(matches.map((m) => m.toJson()).toList());
     await prefs.setString(_matchesKey, raw);
+  }
+
+  static Future<List<MatchRecord>> loadMatchesForSeason(String seasonId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_matchesSeasonKey(seasonId));
+    if (raw == null) return [];
+    final List data = jsonDecode(raw);
+    return data.map((e) => MatchRecord.fromJson(e)).toList();
+  }
+
+  static Future<void> saveMatchesForSeason(
+    String seasonId,
+    List<MatchRecord> matches,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = jsonEncode(matches.map((m) => m.toJson()).toList());
+    await prefs.setString(_matchesSeasonKey(seasonId), raw);
   }
 }
 
