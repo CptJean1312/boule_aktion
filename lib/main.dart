@@ -105,6 +105,20 @@ class Season {
       );
 }
 
+Season _buildOverallSeason({String name = "Gesamt"}) {
+  final now = DateTime.now();
+  return Season(
+    id: "season_${now.millisecondsSinceEpoch}",
+    name: name,
+    createdAt: now,
+    participantIds: const [],
+  );
+}
+
+bool _isOverallSeason(Season season) {
+  return season.participantIds.isEmpty;
+}
+
 enum DrinkType { none, pastis, bier }
 
 String drinkLabel(DrinkType t) {
@@ -296,16 +310,6 @@ class _BootScreenState extends State<BootScreen> {
     _future = _load();
   }
 
-  Season _createDefaultSeason() {
-    final now = DateTime.now();
-    return Season(
-      id: "season_${now.millisecondsSinceEpoch}",
-      name: "Gesamt",
-      createdAt: now,
-      participantIds: const [],
-    );
-  }
-
   List<MatchRecord> _mergeMatches(
     List<MatchRecord> base,
     List<MatchRecord> incoming,
@@ -324,7 +328,7 @@ class _BootScreenState extends State<BootScreen> {
     var seasons = await LocalStore.loadSeasons();
 
     if (seasons.isEmpty) {
-      final defaultSeason = _createDefaultSeason();
+      final defaultSeason = _buildOverallSeason();
       seasons = [defaultSeason];
       await LocalStore.saveSeasons(seasons);
     }
@@ -416,6 +420,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int index = 0;
+  static const _seasonsTabIndex = 4;
 
   Future<void> _persist() async {
     await LocalStore.savePlayers(widget.state.players);
@@ -429,6 +434,90 @@ class _AppShellState extends State<AppShell> {
       (season) => season.id == widget.state.currentSeasonId,
       orElse: () => widget.state.seasons.first,
     );
+  }
+
+  Season _fallbackSeason(List<Season> seasons) {
+    return seasons.firstWhere(
+      _isOverallSeason,
+      orElse: () => seasons.first,
+    );
+  }
+
+  Future<bool> _confirmSeasonAction({
+    required String title,
+    required String content,
+    required String confirmLabel,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text("Abbrechen"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _openSeasonSwitcher() async {
+    final selectedSeasonId = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          children: [
+            Text(
+              "Saison wechseln",
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ...widget.state.seasons.map((season) {
+              final isActive = season.id == widget.state.currentSeasonId;
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  isActive ? Icons.radio_button_checked : Icons.radio_button_off,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                title: Text(season.name),
+                subtitle: Text(
+                  _isOverallSeason(season)
+                      ? "Alle lokal gespeicherten Spiele"
+                      : "${season.participantIds.length} ausgewählte Spieler:innen",
+                ),
+                onTap: () => Navigator.of(ctx).pop(season.id),
+              );
+            }),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(ctx).pop("__manage__"),
+              icon: const Icon(Icons.tune_rounded),
+              label: const Text("Saisons verwalten"),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted || selectedSeasonId == null) return;
+    if (selectedSeasonId == "__manage__") {
+      setState(() {
+        index = _seasonsTabIndex;
+      });
+      return;
+    }
+    await _switchSeason(selectedSeasonId);
   }
 
   @override
@@ -445,7 +534,7 @@ class _AppShellState extends State<AppShell> {
         onStartMatch: _openNewMatch,
       ),
       LeaderboardTab(
-        title: "Tabelle: ${currentSeason.name}",
+        title: "Ewige Tabelle: ${currentSeason.name}",
         players: visiblePlayers,
         matches: visibleMatches,
       ),
@@ -472,6 +561,8 @@ class _AppShellState extends State<AppShell> {
         currentSeasonId: widget.state.currentSeasonId,
         onCreateSeason: _createSeason,
         onSwitchSeason: _switchSeason,
+        onRenameSeason: _renameSeason,
+        onDeleteSeason: _deleteSeason,
       ),
       WikiTab(),
     ];
@@ -500,52 +591,35 @@ class _AppShellState extends State<AppShell> {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primary.withAlpha(35),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.primary.withAlpha(80),
+                  onTap: _openSeasonSwitcher,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primary.withAlpha(35),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Theme.of(context).colorScheme.primary.withAlpha(80),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          currentSeason.name,
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.expand_more_rounded, size: 18),
+                      ],
+                    ),
                   ),
-                ),
-                child: Text(
-                  currentSeason.name,
-                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
             ),
-          ),
-          IconButton(
-            tooltip: "Saison reset",
-            icon: const Icon(Icons.restart_alt_rounded),
-            onPressed: () async {
-              final ok = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text("Saison zurücksetzen?"),
-                  content: const Text(
-                    "Das löscht alle gespeicherten Spiele (Historie, Tabelle, Drink-Counter). Spieler bleiben erhalten.",
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.of(ctx).pop(false),
-                      child: const Text("Abbrechen"),
-                    ),
-                    FilledButton(
-                      onPressed: () => Navigator.of(ctx).pop(true),
-                      child: const Text("Reset"),
-                    ),
-                  ],
-                ),
-              );
-              if (ok != true) return;
-
-              setState(() {
-                widget.state.matches.clear();
-              });
-              await _persist();
-            },
           ),
         ],
       ),
@@ -635,6 +709,97 @@ class _AppShellState extends State<AppShell> {
     if (seasonId == widget.state.currentSeasonId) return;
     setState(() {
       widget.state.currentSeasonId = seasonId;
+    });
+    await _persist();
+  }
+
+  Future<void> _renameSeason(Season season) async {
+    final controller = TextEditingController(text: season.name);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Saison umbenennen"),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: "Neuer Name",
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text("Abbrechen"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text("Speichern"),
+          ),
+        ],
+      ),
+    );
+
+    final trimmedName = newName?.trim();
+    if (trimmedName == null || trimmedName.isEmpty) return;
+
+    setState(() {
+      final index = widget.state.seasons.indexWhere((s) => s.id == season.id);
+      if (index == -1) return;
+      widget.state.seasons[index] = Season(
+        id: season.id,
+        name: trimmedName,
+        createdAt: season.createdAt,
+        closedAt: season.closedAt,
+        participantIds: List<String>.from(season.participantIds),
+      );
+    });
+    await _persist();
+  }
+
+  Future<void> _deleteSeason(Season season) async {
+    final firstConfirm = await _confirmSeasonAction(
+      title: "Saison löschen?",
+      content: _isOverallSeason(season)
+          ? "Du löschst gerade die Über-Saison \"${season.name}\". Die lokal gespeicherten Spiele bleiben erhalten, aber die Gesamtansicht wird danach frisch neu aufgebaut."
+          : "Die Saison \"${season.name}\" wird gelöscht. Die lokal gespeicherten Spiele bleiben erhalten.",
+      confirmLabel: "Weiter",
+    );
+    if (!firstConfirm || !mounted) return;
+
+    final secondConfirm = await _confirmSeasonAction(
+      title: "Wirklich wirklich?",
+      content: _isOverallSeason(season)
+          ? "Das ist der große rote Knopf. Kollektive Datenpflege ist kein Ort für neoliberale Hektik."
+          : "Wenn die Saison weg ist, ist die gespeicherte Filtergruppe weg. Die Spiele selbst bleiben.",
+      confirmLabel: "Ja, löschen",
+    );
+    if (!secondConfirm || !mounted) return;
+
+    if (_isOverallSeason(season)) {
+      final thirdConfirm = await _confirmSeasonAction(
+        title: "Dritte Nachfrage",
+        content: "Letzte Warnung aus dem Boule-Politzirkel: Die Erinnerung der Genoss:innen wird nicht leichtfertig privatisiert. Wenn du fortfährst, wird nur die Über-Saison neu aufgesetzt, nicht die Spielehistorie.",
+        confirmLabel: "Trotzdem löschen",
+      );
+      if (!thirdConfirm || !mounted) return;
+    }
+
+    setState(() {
+      widget.state.seasons.removeWhere((entry) => entry.id == season.id);
+
+      if (_isOverallSeason(season)) {
+        widget.state.seasons.insert(0, _buildOverallSeason());
+      }
+
+      if (widget.state.seasons.isEmpty) {
+        widget.state.seasons = [_buildOverallSeason()];
+      }
+
+      if (!widget.state.seasons
+          .any((entry) => entry.id == widget.state.currentSeasonId)) {
+        widget.state.currentSeasonId = _fallbackSeason(widget.state.seasons).id;
+      }
     });
     await _persist();
   }
@@ -1711,6 +1876,8 @@ class SeasonsTab extends StatelessWidget {
   final String currentSeasonId;
   final Future<void> Function() onCreateSeason;
   final Future<void> Function(String seasonId) onSwitchSeason;
+  final Future<void> Function(Season season) onRenameSeason;
+  final Future<void> Function(Season season) onDeleteSeason;
 
   const SeasonsTab({
     super.key,
@@ -1720,6 +1887,8 @@ class SeasonsTab extends StatelessWidget {
     required this.currentSeasonId,
     required this.onCreateSeason,
     required this.onSwitchSeason,
+    required this.onRenameSeason,
+    required this.onDeleteSeason,
   });
 
   @override
@@ -1782,6 +1951,18 @@ class SeasonsTab extends StatelessWidget {
                             season.name,
                             style: Theme.of(context).textTheme.titleLarge,
                           ),
+                        ),
+                        IconButton(
+                          tooltip: "Umbenennen",
+                          onPressed: () => onRenameSeason(season),
+                          icon: const Icon(Icons.edit_rounded),
+                        ),
+                        IconButton(
+                          tooltip: _isOverallSeason(season)
+                              ? "Über-Saison löschen"
+                              : "Saison löschen",
+                          onPressed: () => onDeleteSeason(season),
+                          icon: const Icon(Icons.delete_outline_rounded),
                         ),
                         if (isActive)
                           Container(
