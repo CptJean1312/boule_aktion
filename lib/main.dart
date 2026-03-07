@@ -2,6 +2,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -198,6 +199,103 @@ class MatchRecord {
   }
 }
 
+class AppSettingsData {
+  final int targetScore;
+  final bool drinksEnabled;
+  final bool confirmDialogsEnabled;
+
+  const AppSettingsData({
+    required this.targetScore,
+    required this.drinksEnabled,
+    required this.confirmDialogsEnabled,
+  });
+
+  const AppSettingsData.defaults()
+      : targetScore = 13,
+        drinksEnabled = true,
+        confirmDialogsEnabled = true;
+
+  AppSettingsData copyWith({
+    int? targetScore,
+    bool? drinksEnabled,
+    bool? confirmDialogsEnabled,
+  }) {
+    return AppSettingsData(
+      targetScore: targetScore ?? this.targetScore,
+      drinksEnabled: drinksEnabled ?? this.drinksEnabled,
+      confirmDialogsEnabled:
+          confirmDialogsEnabled ?? this.confirmDialogsEnabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        "targetScore": targetScore,
+        "drinksEnabled": drinksEnabled,
+        "confirmDialogsEnabled": confirmDialogsEnabled,
+      };
+
+  static AppSettingsData fromJson(Map<String, dynamic> j) {
+    final rawTargetScore = j["targetScore"];
+    final parsedTargetScore = rawTargetScore is int
+        ? rawTargetScore
+        : int.tryParse(rawTargetScore?.toString() ?? "");
+
+    return AppSettingsData(
+      targetScore: (parsedTargetScore ?? 13).clamp(1, 99),
+      drinksEnabled: j["drinksEnabled"] != false,
+      confirmDialogsEnabled: j["confirmDialogsEnabled"] != false,
+    );
+  }
+}
+
+class AppBackupData {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final List<Season> seasons;
+  final String currentSeasonId;
+  final AppSettingsData settings;
+
+  AppBackupData({
+    required this.players,
+    required this.matches,
+    required this.seasons,
+    required this.currentSeasonId,
+    required this.settings,
+  });
+
+  Map<String, dynamic> toJson() => {
+        "version": 1,
+        "players": players.map((player) => player.toJson()).toList(),
+        "matches": matches.map((match) => match.toJson()).toList(),
+        "seasons": seasons.map((season) => season.toJson()).toList(),
+        "currentSeasonId": currentSeasonId,
+        "settings": settings.toJson(),
+      };
+
+  static AppBackupData fromJson(Map<String, dynamic> j) {
+    final players = ((j["players"] ?? []) as List<dynamic>)
+        .map((entry) => Player.fromJson(Map<String, dynamic>.from(entry)))
+        .toList();
+    final matches = ((j["matches"] ?? []) as List<dynamic>)
+        .map((entry) => MatchRecord.fromJson(Map<String, dynamic>.from(entry)))
+        .toList();
+    final seasons = ((j["seasons"] ?? []) as List<dynamic>)
+        .map((entry) => Season.fromJson(Map<String, dynamic>.from(entry)))
+        .toList();
+    final settingsJson = j["settings"];
+
+    return AppBackupData(
+      players: players,
+      matches: matches,
+      seasons: seasons,
+      currentSeasonId: j["currentSeasonId"]?.toString() ?? "",
+      settings: settingsJson is Map
+          ? AppSettingsData.fromJson(Map<String, dynamic>.from(settingsJson))
+          : const AppSettingsData.defaults(),
+    );
+  }
+}
+
 /// =====================
 /// STORAGE (SharedPreferences, JSON)
 /// =====================
@@ -206,6 +304,7 @@ class LocalStore {
   static const _matchesKey = "matches_v1";
   static const _seasonsKey = "seasons_v1";
   static const _currentSeasonIdKey = "current_season_id_v1";
+  static const _settingsKey = "settings_v1";
   static const _matchesSeasonPrefix = "matches_season_";
 
   static Future<List<Player>> loadPlayers() async {
@@ -244,6 +343,20 @@ class LocalStore {
   static Future<void> saveCurrentSeasonId(String seasonId) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_currentSeasonIdKey, seasonId);
+  }
+
+  static Future<AppSettingsData> loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_settingsKey);
+    if (raw == null) return const AppSettingsData.defaults();
+    return AppSettingsData.fromJson(
+      Map<String, dynamic>.from(jsonDecode(raw) as Map),
+    );
+  }
+
+  static Future<void> saveSettings(AppSettingsData settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_settingsKey, jsonEncode(settings.toJson()));
   }
 
   static Future<List<MatchRecord>> loadMatches() async {
@@ -324,6 +437,7 @@ class _BootScreenState extends State<BootScreen> {
   Future<_AppState> _load() async {
     final players = await LocalStore.loadPlayers();
     var seasons = await LocalStore.loadSeasons();
+    final settings = await LocalStore.loadSettings();
 
     if (seasons.isEmpty) {
       final defaultSeason = _buildOverallSeason();
@@ -352,6 +466,7 @@ class _BootScreenState extends State<BootScreen> {
       matches: matches,
       seasons: seasons,
       currentSeasonId: currentSeasonId,
+      settings: settings,
     );
   }
 
@@ -376,13 +491,72 @@ class _AppState {
   List<MatchRecord> matches;
   List<Season> seasons;
   String currentSeasonId;
+  AppSettingsData settings;
 
   _AppState({
     required this.players,
     required this.matches,
     required this.seasons,
     required this.currentSeasonId,
+    required this.settings,
   });
+}
+
+List<MatchRecord> _sortedMatches(List<MatchRecord> matches) {
+  final sorted = [...matches];
+  sorted.sort((a, b) => b.date.compareTo(a.date));
+  return sorted;
+}
+
+List<MatchRecord> _dedupeMatches(List<MatchRecord> matches) {
+  final byId = <String, MatchRecord>{};
+  for (final match in matches) {
+    byId[match.id] = match;
+  }
+  return _sortedMatches(byId.values.toList());
+}
+
+List<Season> _normalizeSeasons(
+  List<Season> seasons,
+  Set<String> validPlayerIds,
+) {
+  Season? overallSeason;
+  final rebuilt = <Season>[];
+
+  for (final season in seasons) {
+    if (_isOverallSeason(season)) {
+      overallSeason ??= Season(
+        id: season.id,
+        name: season.name,
+        createdAt: season.createdAt,
+        closedAt: null,
+        participantIds: const [],
+      );
+      continue;
+    }
+
+    final participantIds = <String>{};
+    for (final playerId in season.participantIds) {
+      if (validPlayerIds.contains(playerId)) {
+        participantIds.add(playerId);
+      }
+    }
+    if (participantIds.length < 2) continue;
+
+    rebuilt.add(
+      Season(
+        id: season.id,
+        name: season.name,
+        createdAt: season.createdAt,
+        closedAt: season.closedAt,
+        participantIds: participantIds.toList(),
+      ),
+    );
+  }
+
+  overallSeason ??= _buildOverallSeason();
+  rebuilt.insert(0, overallSeason);
+  return _sortedSeasons(rebuilt);
 }
 
 bool _seasonIncludesPlayer(Season season, String playerId) {
@@ -496,6 +670,7 @@ class _AppShellState extends State<_AppShell> {
     await LocalStore.saveMatches(widget.state.matches);
     await LocalStore.saveSeasons(widget.state.seasons);
     await LocalStore.saveCurrentSeasonId(widget.state.currentSeasonId);
+    await LocalStore.saveSettings(widget.state.settings);
   }
 
   Season get _currentSeason {
@@ -517,6 +692,8 @@ class _AppShellState extends State<_AppShell> {
     required String content,
     required String confirmLabel,
   }) async {
+    if (!widget.state.settings.confirmDialogsEnabled) return true;
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -587,6 +764,69 @@ class _AppShellState extends State<_AppShell> {
     await _switchSeason(selectedSeasonId);
   }
 
+  Future<void> _updateSettings(AppSettingsData nextSettings) async {
+    setState(() {
+      widget.state.settings = nextSettings;
+    });
+    await _persist();
+  }
+
+  String _buildExportJson() {
+    final backup = AppBackupData(
+      players: widget.state.players,
+      matches: widget.state.matches,
+      seasons: widget.state.seasons,
+      currentSeasonId: widget.state.currentSeasonId,
+      settings: widget.state.settings,
+    );
+    return const JsonEncoder.withIndent("  ").convert(backup.toJson());
+  }
+
+  Future<void> _importBackupJson(String raw) async {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      throw const FormatException("Die JSON-Struktur ist ungültig.");
+    }
+
+    final backup = AppBackupData.fromJson(Map<String, dynamic>.from(decoded));
+    final players = _sortedPlayers(backup.players);
+    final validPlayerIds = players.map((player) => player.id).toSet();
+    final matches = _dedupeMatches(backup.matches);
+    final seasons = _normalizeSeasons(backup.seasons, validPlayerIds);
+    final currentSeasonId = seasons.any(
+      (season) => season.id == backup.currentSeasonId,
+    )
+        ? backup.currentSeasonId
+        : seasons.first.id;
+
+    setState(() {
+      widget.state.players = players;
+      widget.state.matches = matches;
+      widget.state.seasons = seasons;
+      widget.state.currentSeasonId = currentSeasonId;
+      widget.state.settings = backup.settings;
+      index = 0;
+    });
+    await _persist();
+  }
+
+  Future<void> _deleteMatch(MatchRecord match) async {
+    final a = _playerOrUnknown(widget.state.players, match.playerAId);
+    final b = _playerOrUnknown(widget.state.players, match.playerBId);
+    final ok = await _confirmSeasonAction(
+      title: "Spiel löschen?",
+      content:
+          "\"${a.name} vs ${b.name}\" vom ${_fmtDate(match.date)} wird aus der lokalen Historie entfernt.",
+      confirmLabel: "Löschen",
+    );
+    if (!ok || !mounted) return;
+
+    setState(() {
+      widget.state.matches.removeWhere((entry) => entry.id == match.id);
+    });
+    await _persist();
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentSeason = _currentSeason;
@@ -611,12 +851,7 @@ class _AppShellState extends State<_AppShell> {
         players: visiblePlayers,
         matches: visibleMatches,
         onOpenMatch: _openMatchDetails,
-        onDelete: (id) async {
-          setState(() {
-            widget.state.matches.removeWhere((m) => m.id == id);
-          });
-          await _persist();
-        },
+        onDelete: _deleteMatch,
       ),
       WikiTab(),
     ];
@@ -739,6 +974,9 @@ class _AppShellState extends State<_AppShell> {
           players: playersForMatch,
           playerAId: result.playerAId,
           playerBId: result.playerBId,
+          targetScore: widget.state.settings.targetScore,
+          drinksEnabled: widget.state.settings.drinksEnabled,
+          confirmBeforeDiscard: widget.state.settings.confirmDialogsEnabled,
         ),
       ),
     );
@@ -799,6 +1037,19 @@ class _AppShellState extends State<_AppShell> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => AppSettingsScreen(
+          initialSettings: widget.state.settings,
+          getCurrentSettings: () => widget.state.settings,
+          onUpdateSettings: _updateSettings,
+          onOpenDataTransfer: () async {
+            await Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => DataTransferScreen(
+                  exportJson: _buildExportJson(),
+                  onImportJson: _importBackupJson,
+                ),
+              ),
+            );
+          },
           onOpenPlayersManagement: _openPlayersManagement,
           onOpenSeasonsManagement: _openSeasonsManagement,
         ),
@@ -1481,7 +1732,7 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
                     const SizedBox(height: 12),
                   if (widget.players.isEmpty)
                       Text(
-                        "Noch keine Spieler:innen vorhanden. Lege sie zuerst im Reiter Spieler:innen an.",
+                        "Noch keine Spieler:innen vorhanden. Lege sie zuerst in den Einstellungen an.",
                         style: TextStyle(color: Colors.white.withAlpha(190)),
                       )
                     else
@@ -1691,18 +1942,24 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
 }
 
 /// =====================
-/// MATCH PLAY (bis 13, Undo, Animation, Drinks am Ende)
+/// MATCH PLAY (konfigurierbare Zielpunktzahl, Undo, optional Drinks)
 /// =====================
 class MatchPlayScreen extends StatefulWidget {
   final List<Player> players;
   final String playerAId;
   final String playerBId;
+  final int targetScore;
+  final bool drinksEnabled;
+  final bool confirmBeforeDiscard;
 
   const MatchPlayScreen({
     super.key,
     required this.players,
     required this.playerAId,
     required this.playerBId,
+    required this.targetScore,
+    required this.drinksEnabled,
+    required this.confirmBeforeDiscard,
   });
 
   @override
@@ -1719,7 +1976,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
   final List<List<int>> history = [];
   final List<String> rallyLog = [];
 
-  bool finished = false; // reached 13, but can still correct
+  bool finished = false; // reached target score, but can still correct
   Player? winner;
 
   @override
@@ -1749,12 +2006,12 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
   String? get _lastRally => rallyLog.isEmpty ? null : rallyLog.last;
 
   void _recomputeWinner() {
-    if (scoreA >= 13 && scoreB < 13) {
+    if (scoreA >= widget.targetScore && scoreB < widget.targetScore) {
       finished = true;
       winner = a;
       return;
     }
-    if (scoreB >= 13 && scoreA < 13) {
+    if (scoreB >= widget.targetScore && scoreA < widget.targetScore) {
       finished = true;
       winner = b;
       return;
@@ -1784,14 +2041,14 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
 
   Future<void> _addPoints({required String team, required int delta}) async {
     if (delta <= 0) return;
-    if (scoreA >= 13 || scoreB >= 13) return;
+    if (scoreA >= widget.targetScore || scoreB >= widget.targetScore) return;
 
     _pushUndo();
     setState(() {
       if (team == 'A') {
-        scoreA = (scoreA + delta).clamp(0, 13);
+        scoreA = (scoreA + delta).clamp(0, widget.targetScore);
       } else {
-        scoreB = (scoreB + delta).clamp(0, 13);
+        scoreB = (scoreB + delta).clamp(0, widget.targetScore);
       }
       _recomputeWinner();
       _log("${_teamName(team)} +$delta → ${_scoreStr()}");
@@ -1819,7 +2076,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
   }
 
   Future<void> _quickAddMenu(String team) async {
-    if (scoreA >= 13 || scoreB >= 13) return;
+    if (scoreA >= widget.targetScore || scoreB >= widget.targetScore) return;
 
     final delta = await showModalBottomSheet<int>(
       context: context,
@@ -1860,11 +2117,14 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
   }
 
   Future<void> _finishMatch({required Player winner}) async {
-    final drinks = await Navigator.of(context).push<Map<String, DrinkType>>(
-      MaterialPageRoute(
-        builder: (_) => DrinksPickScreen(a: a, b: b),
-      ),
-    );
+    Map<String, DrinkType>? drinks;
+    if (widget.drinksEnabled) {
+      drinks = await Navigator.of(context).push<Map<String, DrinkType>>(
+        MaterialPageRoute(
+          builder: (_) => DrinksPickScreen(a: a, b: b),
+        ),
+      );
+    }
 
     if (!mounted) return;
 
@@ -1891,6 +2151,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
     // If nothing happened, allow back without drama
     final changed = (scoreA != 0 || scoreB != 0 || rallyLog.isNotEmpty);
     if (!changed) return true;
+    if (!widget.confirmBeforeDiscard) return true;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -1966,14 +2227,16 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            "13 erreicht. $winnerNow führt. Du kannst noch korrigieren.",
+                            "${widget.targetScore} erreicht. $winnerNow führt. Du kannst noch korrigieren.",
                             style: Theme.of(context).textTheme.titleLarge,
                           ),
                         ),
                         const SizedBox(width: 10),
                         FilledButton.tonal(
                           onPressed: _finalizeMatch,
-                          child: const Text("Drinks"),
+                          child: Text(
+                            widget.drinksEnabled ? "Drinks" : "Speichern",
+                          ),
                         ),
                       ],
                     ),
@@ -2031,7 +2294,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                "Bis 13 Punkte. Undo rettet Leben.",
+                "Bis ${widget.targetScore} Punkte. Undo rettet Leben.",
                 style: TextStyle(color: Colors.white.withAlpha(191)),
               ),
             ],
@@ -2075,7 +2338,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
                       style: TextStyle(
                         fontSize: 72,
                         fontWeight: FontWeight.w900,
-                        color: score >= 13 ? primary : Colors.white,
+                        color: score >= widget.targetScore ? primary : Colors.white,
                       ),
                     ),
                   ),
@@ -2483,15 +2746,89 @@ class MatchDetailScreen extends StatelessWidget {
   }
 }
 
-class AppSettingsScreen extends StatelessWidget {
+class AppSettingsScreen extends StatefulWidget {
+  final AppSettingsData initialSettings;
+  final AppSettingsData Function() getCurrentSettings;
+  final Future<void> Function(AppSettingsData settings) onUpdateSettings;
+  final Future<void> Function() onOpenDataTransfer;
   final Future<void> Function() onOpenPlayersManagement;
   final Future<void> Function() onOpenSeasonsManagement;
 
   const AppSettingsScreen({
     super.key,
+    required this.initialSettings,
+    required this.getCurrentSettings,
+    required this.onUpdateSettings,
+    required this.onOpenDataTransfer,
     required this.onOpenPlayersManagement,
     required this.onOpenSeasonsManagement,
   });
+
+  @override
+  State<AppSettingsScreen> createState() => _AppSettingsScreenState();
+}
+
+class _AppSettingsScreenState extends State<AppSettingsScreen> {
+  late AppSettingsData _settings;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _settings = widget.initialSettings;
+  }
+
+  Future<void> _applySettings(AppSettingsData nextSettings) async {
+    setState(() {
+      _settings = nextSettings;
+      _saving = true;
+    });
+    await widget.onUpdateSettings(nextSettings);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+    });
+  }
+
+  Future<void> _editTargetScore() async {
+    final controller = TextEditingController(
+      text: _settings.targetScore.toString(),
+    );
+
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Zielpunktzahl"),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            hintText: "z. B. 13",
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text("Abbrechen"),
+          ),
+          FilledButton(
+            onPressed: () {
+              final value = int.tryParse(controller.text.trim());
+              if (value == null || value < 1 || value > 99) return;
+              Navigator.of(ctx).pop(value);
+            },
+            child: const Text("Speichern"),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null) return;
+    await _applySettings(_settings.copyWith(targetScore: result));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2517,18 +2854,22 @@ class AppSettingsScreen extends StatelessWidget {
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.people_alt_rounded),
                     title: const Text("Spieler:innen verwalten"),
-                    subtitle: const Text("Namen anlegen, bearbeiten, löschen oder zusammenführen"),
+                    subtitle: const Text(
+                      "Namen anlegen, bearbeiten, löschen oder zusammenführen",
+                    ),
                     trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: onOpenPlayersManagement,
+                    onTap: widget.onOpenPlayersManagement,
                   ),
                   const Divider(),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.group_work_rounded),
                     title: const Text("Saisons verwalten"),
-                    subtitle: const Text("Saisons anlegen, bearbeiten, archivieren oder löschen"),
+                    subtitle: const Text(
+                      "Saisons anlegen, bearbeiten, archivieren oder löschen",
+                    ),
                     trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: onOpenSeasonsManagement,
+                    onTap: widget.onOpenSeasonsManagement,
                   ),
                 ],
               ),
@@ -2542,24 +2883,295 @@ class AppSettingsScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "Bald hier",
+                    "Spielregeln & Verhalten",
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 12),
                   ListTile(
-                    enabled: false,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.flag_rounded),
+                    title: const Text("Zielpunktzahl"),
+                    subtitle: Text(
+                      "Ein Spiel endet bei ${_settings.targetScore} Punkten.",
+                    ),
+                    trailing: Text(
+                      "${_settings.targetScore}",
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    onTap: _saving ? null : _editTargetScore,
+                  ),
+                  const Divider(),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.local_bar_rounded),
+                    title: const Text("Drinks abfragen"),
+                    subtitle: const Text(
+                      "Zeigt nach Spielende den Drink-Schritt an.",
+                    ),
+                    value: _settings.drinksEnabled,
+                    onChanged: _saving
+                        ? null
+                        : (value) => _applySettings(
+                              _settings.copyWith(drinksEnabled: value),
+                            ),
+                  ),
+                  const Divider(),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.warning_amber_rounded),
+                    title: const Text("Bestätigungsdialoge"),
+                    subtitle: const Text(
+                      "Steuert Lösch-, Archiv- und Abbruchdialoge. Der Import fragt weiterhin separat nach.",
+                    ),
+                    value: _settings.confirmDialogsEnabled,
+                    onChanged: _saving
+                        ? null
+                        : (value) => _applySettings(
+                              _settings.copyWith(
+                                confirmDialogsEnabled: value,
+                              ),
+                            ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Daten",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.import_export_rounded),
                     title: const Text("Daten exportieren / importieren"),
-                    subtitle: const Text("Kommt im nächsten Block"),
+                    subtitle: const Text(
+                      "Backup als JSON kopieren oder vorhandene Daten einspielen.",
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      await widget.onOpenDataTransfer();
+                      if (!mounted) return;
+                      setState(() {
+                        _settings = widget.getCurrentSettings();
+                      });
+                    },
                   ),
-                  const Divider(),
-                  ListTile(
-                    enabled: false,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.tune_rounded),
-                    title: const Text("Spielregeln & App-Verhalten"),
-                    subtitle: const Text("z. B. Zielpunktzahl, Hinweise oder Spezialmodi"),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DataTransferScreen extends StatefulWidget {
+  final String exportJson;
+  final Future<void> Function(String rawJson) onImportJson;
+
+  const DataTransferScreen({
+    super.key,
+    required this.exportJson,
+    required this.onImportJson,
+  });
+
+  @override
+  State<DataTransferScreen> createState() => _DataTransferScreenState();
+}
+
+class _DataTransferScreenState extends State<DataTransferScreen> {
+  late final TextEditingController _exportController;
+  final TextEditingController _importController = TextEditingController();
+  bool _importing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _exportController = TextEditingController(text: widget.exportJson);
+  }
+
+  @override
+  void dispose() {
+    _exportController.dispose();
+    _importController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _copyExportJson() async {
+    await Clipboard.setData(ClipboardData(text: widget.exportJson));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("Export-JSON in die Zwischenablage kopiert.")),
+    );
+  }
+
+  Future<void> _pasteClipboard() async {
+    final clipboard = await Clipboard.getData("text/plain");
+    final text = clipboard?.text;
+    if (text == null || text.trim().isEmpty) return;
+    setState(() {
+      _importController.text = text;
+    });
+  }
+
+  Future<void> _runImport() async {
+    final raw = _importController.text.trim();
+    if (raw.isEmpty) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Import starten?"),
+        content: const Text(
+          "Der Import ersetzt die aktuell lokal gespeicherten Daten der App vollständig.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text("Abbrechen"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text("Importieren"),
+          ),
+        ],
+      ),
+    );
+
+    if (ok != true || !mounted) return;
+
+    setState(() {
+      _importing = true;
+    });
+
+    try {
+      await widget.onImportJson(raw);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Import erfolgreich eingespielt.")),
+      );
+      Navigator.of(context).pop();
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Import fehlgeschlagen: ${error.message}")),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Import fehlgeschlagen. Bitte JSON prüfen."),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Daten transferieren"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Export",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Kopiere das aktuelle Backup-JSON für einen lokalen Export.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _exportController,
+                    readOnly: true,
+                    minLines: 8,
+                    maxLines: 14,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _copyExportJson,
+                    icon: const Icon(Icons.copy_rounded),
+                    label: const Text("Export-JSON kopieren"),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Import",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Füge hier ein exportiertes JSON ein. Der Import ersetzt alle lokalen Daten.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _importController,
+                    minLines: 8,
+                    maxLines: 14,
+                    decoration: const InputDecoration(
+                      hintText: "JSON hier einfügen",
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _importing ? null : _pasteClipboard,
+                          icon: const Icon(Icons.content_paste_go_rounded),
+                          label: const Text("Zwischenablage einfügen"),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _importing ? null : _runImport,
+                          icon: const Icon(Icons.download_rounded),
+                          label: Text(
+                            _importing ? "Import läuft..." : "Import starten",
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -2974,7 +3586,7 @@ class HistoryTab extends StatelessWidget {
   final List<Player> players;
   final List<MatchRecord> matches;
   final ValueChanged<MatchRecord> onOpenMatch;
-  final Future<void> Function(String matchId) onDelete;
+  final Future<void> Function(MatchRecord match) onDelete;
 
   const HistoryTab({
     super.key,
@@ -3028,7 +3640,7 @@ class HistoryTab extends StatelessWidget {
                               const SizedBox(width: 10),
                               IconButton(
                                 tooltip: "Löschen",
-                                onPressed: () => onDelete(m.id),
+                                onPressed: () => onDelete(m),
                                 icon: const Icon(Icons.delete_outline_rounded),
                               ),
                             ],
