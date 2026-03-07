@@ -465,6 +465,14 @@ class _AppShellState extends State<AppShell> {
         players: visiblePlayers,
         matches: visibleMatches,
       ),
+      SeasonsTab(
+        players: widget.state.players,
+        matches: widget.state.matches,
+        seasons: widget.state.seasons,
+        currentSeasonId: widget.state.currentSeasonId,
+        onCreateSeason: _createSeason,
+        onSwitchSeason: _switchSeason,
+      ),
       WikiTab(),
     ];
 
@@ -553,6 +561,7 @@ class _AppShellState extends State<AppShell> {
           NavigationDestination(icon: Icon(Icons.emoji_events_rounded), label: "Tabelle"),
           NavigationDestination(icon: Icon(Icons.history_rounded), label: "Historie"),
           NavigationDestination(icon: Icon(Icons.local_bar_rounded), label: "Drinks"),
+          NavigationDestination(icon: Icon(Icons.group_work_rounded), label: "Saisons"),
           NavigationDestination(icon: Icon(Icons.menu_book_rounded), label: "Wiki"),
         ],
       ),
@@ -602,6 +611,30 @@ class _AppShellState extends State<AppShell> {
 
     setState(() {
       widget.state.matches.insert(0, matchFinished);
+    });
+    await _persist();
+  }
+
+  Future<void> _createSeason() async {
+    final result = await Navigator.of(context).push<Season>(
+      MaterialPageRoute(
+        builder: (_) => NewSeasonScreen(players: widget.state.players),
+      ),
+    );
+
+    if (result == null) return;
+
+    setState(() {
+      widget.state.seasons.add(result);
+      widget.state.currentSeasonId = result.id;
+    });
+    await _persist();
+  }
+
+  Future<void> _switchSeason(String seasonId) async {
+    if (seasonId == widget.state.currentSeasonId) return;
+    setState(() {
+      widget.state.currentSeasonId = seasonId;
     });
     await _persist();
   }
@@ -735,6 +768,18 @@ class _NewMatchResult {
   });
 }
 
+class _SeasonSummary {
+  final Season season;
+  final List<Player> players;
+  final List<MatchRecord> matches;
+
+  _SeasonSummary({
+    required this.season,
+    required this.players,
+    required this.matches,
+  });
+}
+
 class NewMatchScreen extends StatefulWidget {
   final List<Player> players;
   final List<String> availablePlayerIds;
@@ -749,6 +794,136 @@ class NewMatchScreen extends StatefulWidget {
 
   @override
   State<NewMatchScreen> createState() => _NewMatchScreenState();
+}
+
+class NewSeasonScreen extends StatefulWidget {
+  final List<Player> players;
+
+  const NewSeasonScreen({super.key, required this.players});
+
+  @override
+  State<NewSeasonScreen> createState() => _NewSeasonScreenState();
+}
+
+class _NewSeasonScreenState extends State<NewSeasonScreen> {
+  final TextEditingController _nameController = TextEditingController();
+  final Set<String> _selectedIds = <String>{};
+
+  bool get _canSave {
+    final name = _nameController.text.trim();
+    return name.isNotEmpty && _selectedIds.length >= 2;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _togglePlayer(String playerId, bool selected) {
+    setState(() {
+      if (selected) {
+        _selectedIds.add(playerId);
+      } else {
+        _selectedIds.remove(playerId);
+      }
+    });
+  }
+
+  void _save() {
+    if (!_canSave) return;
+    final now = DateTime.now();
+    final season = Season(
+      id: "season_${now.millisecondsSinceEpoch}",
+      name: _nameController.text.trim(),
+      createdAt: now,
+      closedAt: null,
+      participantIds: _selectedIds.toList(),
+    );
+    Navigator.of(context).pop(season);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Neue Saison"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Saisonname",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _nameController,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      hintText: "z. B. Erik + Maxi",
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Spieler:innen auswählen",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Wähle mindestens 2 Spieler:innen für diese Saison aus.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                  const SizedBox(height: 12),
+                  if (widget.players.isEmpty)
+                    Text(
+                      "Noch keine Spieler:innen vorhanden. Lege zuerst in der Gesamt-Saison ein Spiel an und füge dort Spieler:innen hinzu.",
+                      style: TextStyle(color: Colors.white.withAlpha(190)),
+                    )
+                  else
+                    ...widget.players.map(
+                      (player) => CheckboxListTile(
+                        value: _selectedIds.contains(player.id),
+                        onChanged: (selected) =>
+                            _togglePlayer(player.id, selected ?? false),
+                        title: Text(player.name),
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.all(16),
+        child: FilledButton.icon(
+          onPressed: _canSave ? _save : null,
+          icon: const Icon(Icons.check_rounded),
+          label: const Text("Saison anlegen"),
+        ),
+      ),
+    );
+  }
 }
 
 class _NewMatchScreenState extends State<NewMatchScreen> {
@@ -1524,6 +1699,138 @@ class LeaderboardTab extends StatelessWidget {
             ),
           ),
         ),
+      ],
+    );
+  }
+}
+
+class SeasonsTab extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final List<Season> seasons;
+  final String currentSeasonId;
+  final Future<void> Function() onCreateSeason;
+  final Future<void> Function(String seasonId) onSwitchSeason;
+
+  const SeasonsTab({
+    super.key,
+    required this.players,
+    required this.matches,
+    required this.seasons,
+    required this.currentSeasonId,
+    required this.onCreateSeason,
+    required this.onSwitchSeason,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final summaries = seasons
+        .map(
+          (season) => _SeasonSummary(
+            season: season,
+            players: _playersForSeason(players, season),
+            matches: _matchesForSeason(matches, season),
+          ),
+        )
+        .toList();
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Saisons", style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  "Lege benannte Gruppen von Spieler:innen an und wechsle zwischen ihren Auswertungen.",
+                  style: TextStyle(color: Colors.white.withAlpha(190)),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: onCreateSeason,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text("Neue Saison"),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ...summaries.map((summary) {
+          final season = summary.season;
+          final isActive = season.id == currentSeasonId;
+          final participantNames = season.participantIds.isEmpty
+              ? "Alle Spieler:innen"
+              : summary.players.map((player) => player.name).join(", ");
+
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            season.name,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        if (isActive)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withAlpha(35),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              "Aktiv",
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      "${summary.matches.length} Spiele • ${summary.players.length} Spieler:innen",
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      participantNames,
+                      style: TextStyle(color: Colors.white.withAlpha(190)),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      "Erstellt: ${_fmtDate(season.createdAt)}",
+                      style: TextStyle(color: Colors.white.withAlpha(170)),
+                    ),
+                    const SizedBox(height: 14),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.tonal(
+                        onPressed: isActive ? null : () => onSwitchSeason(season.id),
+                        child: Text(isActive ? "Aktiv" : "Öffnen"),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
       ],
     );
   }
