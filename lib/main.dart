@@ -1066,8 +1066,8 @@ class _AppShellState extends State<_AppShell> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => PlayersManagementScreen(
-          players: widget.state.players,
-          matches: widget.state.matches,
+          getPlayers: () => widget.state.players,
+          getMatches: () => widget.state.matches,
           onCreatePlayer: _createPlayer,
           onEditPlayer: _editPlayer,
           onDeletePlayer: _deletePlayer,
@@ -1081,10 +1081,10 @@ class _AppShellState extends State<_AppShell> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => SeasonsManagementScreen(
-          players: widget.state.players,
-          matches: widget.state.matches,
-          seasons: widget.state.seasons,
-          currentSeasonId: widget.state.currentSeasonId,
+          getPlayers: () => widget.state.players,
+          getMatches: () => widget.state.matches,
+          getSeasons: () => widget.state.seasons,
+          getCurrentSeasonId: () => widget.state.currentSeasonId,
           onCreateSeason: _createSeason,
           onSwitchSeason: _switchSeason,
           onEditSeason: _editSeason,
@@ -3397,9 +3397,9 @@ class AppInfoScreen extends StatelessWidget {
   }
 }
 
-class PlayersManagementScreen extends StatelessWidget {
-  final List<Player> players;
-  final List<MatchRecord> matches;
+class PlayersManagementScreen extends StatefulWidget {
+  final List<Player> Function() getPlayers;
+  final List<MatchRecord> Function() getMatches;
   final Future<void> Function() onCreatePlayer;
   final Future<void> Function(Player player) onEditPlayer;
   final Future<void> Function(Player player) onDeletePlayer;
@@ -3407,13 +3407,33 @@ class PlayersManagementScreen extends StatelessWidget {
 
   const PlayersManagementScreen({
     super.key,
-    required this.players,
-    required this.matches,
+    required this.getPlayers,
+    required this.getMatches,
     required this.onCreatePlayer,
     required this.onEditPlayer,
     required this.onDeletePlayer,
     required this.onMergePlayer,
   });
+
+  @override
+  State<PlayersManagementScreen> createState() => _PlayersManagementScreenState();
+}
+
+class _PlayersManagementScreenState extends State<PlayersManagementScreen> {
+  Future<void> _runAndRefresh(Future<void> Function() action) async {
+    await action();
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _runWithPlayerAndRefresh(
+    Future<void> Function(Player player) action,
+    Player player,
+  ) async {
+    await action(player);
+    if (!mounted) return;
+    setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3422,22 +3442,25 @@ class PlayersManagementScreen extends StatelessWidget {
         title: const Text("Spieler:innen verwalten"),
       ),
       body: PlayersTab(
-        players: players,
-        matches: matches,
-        onCreatePlayer: onCreatePlayer,
-        onEditPlayer: onEditPlayer,
-        onDeletePlayer: onDeletePlayer,
-        onMergePlayer: onMergePlayer,
+        players: widget.getPlayers(),
+        matches: widget.getMatches(),
+        onCreatePlayer: () => _runAndRefresh(widget.onCreatePlayer),
+        onEditPlayer: (player) =>
+            _runWithPlayerAndRefresh(widget.onEditPlayer, player),
+        onDeletePlayer: (player) =>
+            _runWithPlayerAndRefresh(widget.onDeletePlayer, player),
+        onMergePlayer: (player) =>
+            _runWithPlayerAndRefresh(widget.onMergePlayer, player),
       ),
     );
   }
 }
 
-class SeasonsManagementScreen extends StatelessWidget {
-  final List<Player> players;
-  final List<MatchRecord> matches;
-  final List<Season> seasons;
-  final String currentSeasonId;
+class SeasonsManagementScreen extends StatefulWidget {
+  final List<Player> Function() getPlayers;
+  final List<MatchRecord> Function() getMatches;
+  final List<Season> Function() getSeasons;
+  final String Function() getCurrentSeasonId;
   final Future<void> Function() onCreateSeason;
   final Future<void> Function(String seasonId) onSwitchSeason;
   final Future<void> Function(Season season) onEditSeason;
@@ -3446,10 +3469,10 @@ class SeasonsManagementScreen extends StatelessWidget {
 
   const SeasonsManagementScreen({
     super.key,
-    required this.players,
-    required this.matches,
-    required this.seasons,
-    required this.currentSeasonId,
+    required this.getPlayers,
+    required this.getMatches,
+    required this.getSeasons,
+    required this.getCurrentSeasonId,
     required this.onCreateSeason,
     required this.onSwitchSeason,
     required this.onEditSeason,
@@ -3458,21 +3481,50 @@ class SeasonsManagementScreen extends StatelessWidget {
   });
 
   @override
+  State<SeasonsManagementScreen> createState() => _SeasonsManagementScreenState();
+}
+
+class _SeasonsManagementScreenState extends State<SeasonsManagementScreen> {
+  Future<void> _runAndRefresh(Future<void> Function() action) async {
+    await action();
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _runWithSeasonAndRefresh(
+    Future<void> Function(Season season) action,
+    Season season,
+  ) async {
+    await action(season);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _switchAndRefresh(String seasonId) async {
+    await widget.onSwitchSeason(seasonId);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text("Saisons verwalten"),
       ),
       body: SeasonsTab(
-        players: players,
-        matches: matches,
-        seasons: seasons,
-        currentSeasonId: currentSeasonId,
-        onCreateSeason: onCreateSeason,
-        onSwitchSeason: onSwitchSeason,
-        onEditSeason: onEditSeason,
-        onToggleArchiveSeason: onToggleArchiveSeason,
-        onDeleteSeason: onDeleteSeason,
+        players: widget.getPlayers(),
+        matches: widget.getMatches(),
+        seasons: widget.getSeasons(),
+        currentSeasonId: widget.getCurrentSeasonId(),
+        onCreateSeason: () => _runAndRefresh(widget.onCreateSeason),
+        onSwitchSeason: _switchAndRefresh,
+        onEditSeason: (season) =>
+            _runWithSeasonAndRefresh(widget.onEditSeason, season),
+        onToggleArchiveSeason: (season) =>
+            _runWithSeasonAndRefresh(widget.onToggleArchiveSeason, season),
+        onDeleteSeason: (season) =>
+            _runWithSeasonAndRefresh(widget.onDeleteSeason, season),
       ),
     );
   }
