@@ -76,12 +76,14 @@ class Season {
   final String name;
   final DateTime createdAt;
   final DateTime? closedAt;
+  final List<String> participantIds;
 
   Season({
     required this.id,
     required this.name,
     required this.createdAt,
     this.closedAt,
+    required this.participantIds,
   });
 
   Map<String, dynamic> toJson() => {
@@ -89,6 +91,7 @@ class Season {
         "name": name,
         "createdAt": createdAt.toIso8601String(),
         "closedAt": closedAt?.toIso8601String(),
+        "participantIds": participantIds,
       };
 
   static Season fromJson(Map<String, dynamic> j) => Season(
@@ -96,6 +99,9 @@ class Season {
         name: j["name"],
         createdAt: DateTime.parse(j["createdAt"]),
         closedAt: j["closedAt"] == null ? null : DateTime.parse(j["closedAt"]),
+        participantIds: ((j["participantIds"] ?? []) as List<dynamic>)
+            .map((e) => e.toString())
+            .toList(),
       );
 }
 
@@ -190,10 +196,6 @@ class LocalStore {
   static const _currentSeasonIdKey = "current_season_id_v1";
   static const _matchesSeasonPrefix = "matches_season_";
 
-  static String _matchesSeasonKey(String seasonId) {
-    return "$_matchesSeasonPrefix$seasonId";
-  }
-
   static Future<List<Player>> loadPlayers() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_playersKey);
@@ -246,21 +248,32 @@ class LocalStore {
     await prefs.setString(_matchesKey, raw);
   }
 
-  static Future<List<MatchRecord>> loadMatchesForSeason(String seasonId) async {
+  static Future<List<MatchRecord>> loadLegacySeasonMatches() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_matchesSeasonKey(seasonId));
-    if (raw == null) return [];
-    final List data = jsonDecode(raw);
-    return data.map((e) => MatchRecord.fromJson(e)).toList();
+    final merged = <String, MatchRecord>{};
+
+    for (final key in prefs.getKeys()) {
+      if (!key.startsWith(_matchesSeasonPrefix)) continue;
+      final raw = prefs.getString(key);
+      if (raw == null) continue;
+      final List data = jsonDecode(raw);
+      for (final item in data) {
+        final match = MatchRecord.fromJson(item);
+        merged[match.id] = match;
+      }
+    }
+
+    final matches = merged.values.toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return matches;
   }
 
-  static Future<void> saveMatchesForSeason(
-    String seasonId,
-    List<MatchRecord> matches,
-  ) async {
+  static Future<void> clearLegacySeasonMatches() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = jsonEncode(matches.map((m) => m.toJson()).toList());
-    await prefs.setString(_matchesSeasonKey(seasonId), raw);
+    for (final key in prefs.getKeys()) {
+      if (!key.startsWith(_matchesSeasonPrefix)) continue;
+      await prefs.remove(key);
+    }
   }
 }
 
@@ -287,9 +300,23 @@ class _BootScreenState extends State<BootScreen> {
     final now = DateTime.now();
     return Season(
       id: "season_${now.millisecondsSinceEpoch}",
-      name: "Season 1",
+      name: "Gesamt",
       createdAt: now,
+      participantIds: const [],
     );
+  }
+
+  List<MatchRecord> _mergeMatches(
+    List<MatchRecord> base,
+    List<MatchRecord> incoming,
+  ) {
+    final byId = <String, MatchRecord>{};
+    for (final match in [...base, ...incoming]) {
+      byId[match.id] = match;
+    }
+    final merged = byId.values.toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return merged;
   }
 
   Future<_AppState> _load() async {
@@ -302,26 +329,22 @@ class _BootScreenState extends State<BootScreen> {
       await LocalStore.saveSeasons(seasons);
     }
 
-    final firstSeason = seasons.first;
-    final legacyMatches = await LocalStore.loadMatches();
-    if (legacyMatches.isNotEmpty) {
-      final firstSeasonMatches =
-          await LocalStore.loadMatchesForSeason(firstSeason.id);
-      if (firstSeasonMatches.isEmpty) {
-        await LocalStore.saveMatchesForSeason(firstSeason.id, legacyMatches);
-      }
-      await LocalStore.saveMatches(const []);
+    var matches = await LocalStore.loadMatches();
+    final legacySeasonMatches = await LocalStore.loadLegacySeasonMatches();
+    if (legacySeasonMatches.isNotEmpty) {
+      matches = _mergeMatches(matches, legacySeasonMatches);
+      await LocalStore.saveMatches(matches);
+      await LocalStore.clearLegacySeasonMatches();
     }
 
     var currentSeasonId = await LocalStore.loadCurrentSeasonId();
     final hasCurrentSeason = currentSeasonId != null &&
         seasons.any((season) => season.id == currentSeasonId);
     if (!hasCurrentSeason) {
-      currentSeasonId = firstSeason.id;
+      currentSeasonId = seasons.first.id;
       await LocalStore.saveCurrentSeasonId(currentSeasonId);
     }
 
-    final matches = await LocalStore.loadMatchesForSeason(currentSeasonId);
     return _AppState(players: players, matches: matches);
   }
 
@@ -364,12 +387,7 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _persist() async {
     await LocalStore.savePlayers(widget.state.players);
-    final currentSeasonId = await LocalStore.loadCurrentSeasonId();
-    if (currentSeasonId == null) {
-      await LocalStore.saveMatches(widget.state.matches);
-      return;
-    }
-    await LocalStore.saveMatchesForSeason(currentSeasonId, widget.state.matches);
+    await LocalStore.saveMatches(widget.state.matches);
   }
 
   @override
