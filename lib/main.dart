@@ -283,9 +283,45 @@ class _BootScreenState extends State<BootScreen> {
     _future = _load();
   }
 
+  Season _createDefaultSeason() {
+    final now = DateTime.now();
+    return Season(
+      id: "season_${now.millisecondsSinceEpoch}",
+      name: "Season 1",
+      createdAt: now,
+    );
+  }
+
   Future<_AppState> _load() async {
     final players = await LocalStore.loadPlayers();
-    final matches = await LocalStore.loadMatches();
+    var seasons = await LocalStore.loadSeasons();
+
+    if (seasons.isEmpty) {
+      final defaultSeason = _createDefaultSeason();
+      seasons = [defaultSeason];
+      await LocalStore.saveSeasons(seasons);
+    }
+
+    final firstSeason = seasons.first;
+    final legacyMatches = await LocalStore.loadMatches();
+    if (legacyMatches.isNotEmpty) {
+      final firstSeasonMatches =
+          await LocalStore.loadMatchesForSeason(firstSeason.id);
+      if (firstSeasonMatches.isEmpty) {
+        await LocalStore.saveMatchesForSeason(firstSeason.id, legacyMatches);
+      }
+      await LocalStore.saveMatches(const []);
+    }
+
+    var currentSeasonId = await LocalStore.loadCurrentSeasonId();
+    final hasCurrentSeason = currentSeasonId != null &&
+        seasons.any((season) => season.id == currentSeasonId);
+    if (!hasCurrentSeason) {
+      currentSeasonId = firstSeason.id;
+      await LocalStore.saveCurrentSeasonId(currentSeasonId);
+    }
+
+    final matches = await LocalStore.loadMatchesForSeason(currentSeasonId);
     return _AppState(players: players, matches: matches);
   }
 
@@ -328,7 +364,12 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _persist() async {
     await LocalStore.savePlayers(widget.state.players);
-    await LocalStore.saveMatches(widget.state.matches);
+    final currentSeasonId = await LocalStore.loadCurrentSeasonId();
+    if (currentSeasonId == null) {
+      await LocalStore.saveMatches(widget.state.matches);
+      return;
+    }
+    await LocalStore.saveMatchesForSeason(currentSeasonId, widget.state.matches);
   }
 
   @override
