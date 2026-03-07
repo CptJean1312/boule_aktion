@@ -110,6 +110,29 @@ class MatchRecord {
     required this.rallies,
   });
 
+  MatchRecord copyWith({
+    DateTime? date,
+    String? playerAId,
+    String? playerBId,
+    int? scoreA,
+    int? scoreB,
+    String? winnerId,
+    Map<String, DrinkType>? drinks,
+    List<String>? rallies,
+  }) {
+    return MatchRecord(
+      id: id,
+      date: date ?? this.date,
+      playerAId: playerAId ?? this.playerAId,
+      playerBId: playerBId ?? this.playerBId,
+      scoreA: scoreA ?? this.scoreA,
+      scoreB: scoreB ?? this.scoreB,
+      winnerId: winnerId ?? this.winnerId,
+      drinks: drinks ?? this.drinks,
+      rallies: rallies ?? this.rallies,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         "id": id,
         "date": date.toIso8601String(),

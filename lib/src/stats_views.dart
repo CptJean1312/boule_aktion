@@ -102,11 +102,13 @@ class LeaderboardTab extends StatelessWidget {
 class MatchDetailScreen extends StatelessWidget {
   final MatchRecord match;
   final List<Player> players;
+  final Future<bool> Function(MatchRecord match) onEditMatch;
 
   const MatchDetailScreen({
     super.key,
     required this.match,
     required this.players,
+    required this.onEditMatch,
   });
 
   @override
@@ -122,6 +124,18 @@ class MatchDetailScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text("${playerA.name} vs ${playerB.name}"),
+        actions: [
+          IconButton(
+            tooltip: "Nachbearbeiten",
+            onPressed: () async {
+              final didEdit = await onEditMatch(match);
+              if (didEdit && context.mounted) {
+                Navigator.of(context).pop();
+              }
+            },
+            icon: const Icon(Icons.edit_rounded),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -278,6 +292,406 @@ class MatchDetailScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class EditMatchScreen extends StatefulWidget {
+  final MatchRecord match;
+  final List<Player> players;
+
+  const EditMatchScreen({
+    super.key,
+    required this.match,
+    required this.players,
+  });
+
+  @override
+  State<EditMatchScreen> createState() => _EditMatchScreenState();
+}
+
+class _EditMatchScreenState extends State<EditMatchScreen> {
+  late final TextEditingController _scoreAController;
+  late final TextEditingController _scoreBController;
+  late String _playerAId;
+  late String _playerBId;
+  late DateTime _dateTime;
+  late DrinkType _drinkA;
+  late DrinkType _drinkB;
+
+  List<Player> get _availablePlayers {
+    final byId = <String, Player>{for (final player in widget.players) player.id: player};
+    byId.putIfAbsent(
+      widget.match.playerAId,
+      () => _playerOrUnknown(widget.players, widget.match.playerAId),
+    );
+    byId.putIfAbsent(
+      widget.match.playerBId,
+      () => _playerOrUnknown(widget.players, widget.match.playerBId),
+    );
+    return _sortedPlayers(byId.values.toList());
+  }
+
+  int? get _scoreA => int.tryParse(_scoreAController.text.trim());
+  int? get _scoreB => int.tryParse(_scoreBController.text.trim());
+
+  bool get _canSave {
+    if (_playerAId == _playerBId) return false;
+    if (_scoreA == null || _scoreB == null) return false;
+    if (_scoreA == _scoreB) return false;
+    return true;
+  }
+
+  String? get _validationText {
+    if (_playerAId == _playerBId) {
+      return "Ein Match braucht zwei verschiedene Spieler:innen.";
+    }
+    if (_scoreA == null || _scoreB == null) {
+      return "Bitte trag für beide Seiten einen stabilen Score ein.";
+    }
+    if (_scoreA == _scoreB) {
+      return "Gleichstand geht hier nicht, weil das Archiv eine Sieger:in braucht.";
+    }
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _playerAId = widget.match.playerAId;
+    _playerBId = widget.match.playerBId;
+    _dateTime = widget.match.date;
+    _drinkA = widget.match.drinks[_playerAId] ?? DrinkType.none;
+    _drinkB = widget.match.drinks[_playerBId] ?? DrinkType.none;
+    _scoreAController = TextEditingController(text: "${widget.match.scoreA}");
+    _scoreBController = TextEditingController(text: "${widget.match.scoreB}");
+  }
+
+  @override
+  void dispose() {
+    _scoreAController.dispose();
+    _scoreBController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _dateTime,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+    setState(() {
+      _dateTime = DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        _dateTime.hour,
+        _dateTime.minute,
+      );
+    });
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_dateTime),
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+    );
+    if (picked == null) return;
+    setState(() {
+      _dateTime = DateTime(
+        _dateTime.year,
+        _dateTime.month,
+        _dateTime.day,
+        picked.hour,
+        picked.minute,
+      );
+    });
+  }
+
+  void _updatePlayerA(String? playerId) {
+    if (playerId == null) return;
+    setState(() {
+      _playerAId = playerId;
+      _drinkA = widget.match.drinks[playerId] ?? DrinkType.none;
+    });
+  }
+
+  void _updatePlayerB(String? playerId) {
+    if (playerId == null) return;
+    setState(() {
+      _playerBId = playerId;
+      _drinkB = widget.match.drinks[playerId] ?? DrinkType.none;
+    });
+  }
+
+  void _save() {
+    final scoreA = _scoreA;
+    final scoreB = _scoreB;
+    if (!_canSave || scoreA == null || scoreB == null) return;
+
+    final updated = widget.match.copyWith(
+      date: _dateTime,
+      playerAId: _playerAId,
+      playerBId: _playerBId,
+      scoreA: scoreA,
+      scoreB: scoreB,
+      winnerId: scoreA > scoreB ? _playerAId : _playerBId,
+      drinks: {
+        _playerAId: _drinkA,
+        _playerBId: _drinkB,
+      },
+    );
+
+    Navigator.of(context).pop(updated);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final validationText = _validationText;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Spiel nachbearbeiten"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Wer hat gespielt?",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey("edit-match-a-$_playerAId"),
+                    initialValue: _playerAId,
+                    decoration: const InputDecoration(
+                      labelText: "Spieler:in A",
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _availablePlayers
+                        .map(
+                          (player) => DropdownMenuItem<String>(
+                            value: player.id,
+                            child: Text(player.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _updatePlayerA,
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey("edit-match-b-$_playerBId"),
+                    initialValue: _playerBId,
+                    decoration: const InputDecoration(
+                      labelText: "Spieler:in B",
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _availablePlayers
+                        .map(
+                          (player) => DropdownMenuItem<String>(
+                            value: player.id,
+                            child: Text(player.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _updatePlayerB,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Score korrigieren",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _scoreAController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: "Score A",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _scoreBController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: "Score B",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (validationText != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      validationText,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Datum & Uhrzeit",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _fmtDate(_dateTime),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pickDate,
+                          icon: const Icon(Icons.calendar_month_rounded),
+                          label: const Text("Datum"),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pickTime,
+                          icon: const Icon(Icons.schedule_rounded),
+                          label: const Text("Uhrzeit"),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Drinks nachtragen",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  _drinkRowForEdit(
+                    _playerOrUnknown(_availablePlayers, _playerAId).name,
+                    _drinkA,
+                    (value) => setState(() => _drinkA = value),
+                  ),
+                  const SizedBox(height: 12),
+                  _drinkRowForEdit(
+                    _playerOrUnknown(_availablePlayers, _playerBId).name,
+                    _drinkB,
+                    (value) => setState(() => _drinkB = value),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                "Hinweis: Das Rally-Log bleibt bei der Nachbearbeitung erstmal unverändert. Wenn der alte Zettel Quatsch erzählt, sieht man das hier noch.",
+                style: TextStyle(color: Colors.white.withAlpha(190)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _canSave ? _save : null,
+            icon: const Icon(Icons.save_rounded),
+            label: const Text("Änderungen speichern"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _drinkRowForEdit(
+    String name,
+    DrinkType current,
+    ValueChanged<DrinkType> onChanged,
+  ) {
+    return Row(
+      children: [
+        Expanded(child: Text(name)),
+        const SizedBox(width: 12),
+        SegmentedButton<DrinkType>(
+          segments: const [
+            ButtonSegment(
+              value: DrinkType.none,
+              label: Text("Nix"),
+              icon: Icon(Icons.block_rounded),
+            ),
+            ButtonSegment(
+              value: DrinkType.bier,
+              label: Text("Bier"),
+              icon: Icon(Icons.sports_bar_rounded),
+            ),
+            ButtonSegment(
+              value: DrinkType.pastis,
+              label: Text("Pastis"),
+              icon: Icon(Icons.local_bar_rounded),
+            ),
+          ],
+          selected: {current},
+          onSelectionChanged: (set) => onChanged(set.first),
+        ),
+      ],
     );
   }
 }

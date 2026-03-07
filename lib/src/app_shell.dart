@@ -502,9 +502,40 @@ class _AppShellState extends State<_AppShell> {
         builder: (_) => MatchDetailScreen(
           match: match,
           players: widget.state.players,
+          onEditMatch: _editMatch,
         ),
       ),
     );
+  }
+
+  Future<bool> _editMatch(MatchRecord match) async {
+    final updated = await Navigator.of(context).push<MatchRecord>(
+      MaterialPageRoute(
+        builder: (_) => EditMatchScreen(
+          match: match,
+          players: widget.state.players,
+        ),
+      ),
+    );
+
+    if (updated == null) return false;
+
+    setState(() {
+      widget.state.matches = _sortedMatches(
+        widget.state.matches
+            .map((current) => current.id == updated.id ? updated : current)
+            .toList(),
+      );
+    });
+    await _persist();
+
+    if (!mounted) return true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Spiel nachbearbeitet. Der Wurfzettel lügt jetzt weniger."),
+      ),
+    );
+    return true;
   }
 
   Future<void> _openPlayerDetails(Player player) async {
