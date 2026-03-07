@@ -490,7 +490,6 @@ class _AppShell extends StatefulWidget {
 
 class _AppShellState extends State<_AppShell> {
   int index = 0;
-  static const _seasonsTabIndex = 5;
 
   Future<void> _persist() async {
     await LocalStore.savePlayers(widget.state.players);
@@ -582,9 +581,7 @@ class _AppShellState extends State<_AppShell> {
 
     if (!mounted || selectedSeasonId == null) return;
     if (selectedSeasonId == "__manage__") {
-      setState(() {
-        index = _seasonsTabIndex;
-      });
+      await _openSeasonsManagement();
       return;
     }
     await _switchSeason(selectedSeasonId);
@@ -620,30 +617,6 @@ class _AppShellState extends State<_AppShell> {
           });
           await _persist();
         },
-      ),
-      DrinksTab(
-        title: "Drinks: ${currentSeason.name}",
-        players: visiblePlayers,
-        matches: visibleMatches,
-      ),
-      PlayersTab(
-        players: widget.state.players,
-        matches: widget.state.matches,
-        onCreatePlayer: _createPlayer,
-        onEditPlayer: _editPlayer,
-        onDeletePlayer: _deletePlayer,
-        onMergePlayer: _mergePlayer,
-      ),
-      SeasonsTab(
-        players: widget.state.players,
-        matches: widget.state.matches,
-        seasons: widget.state.seasons,
-        currentSeasonId: widget.state.currentSeasonId,
-        onCreateSeason: _createSeason,
-        onSwitchSeason: _switchSeason,
-        onEditSeason: _editSeason,
-        onToggleArchiveSeason: _toggleArchiveSeason,
-        onDeleteSeason: _deleteSeason,
       ),
       WikiTab(),
     ];
@@ -707,6 +680,11 @@ class _AppShellState extends State<_AppShell> {
               ),
             ),
           ),
+          IconButton(
+            tooltip: "Einstellungen",
+            onPressed: _openSettings,
+            icon: const Icon(Icons.settings_rounded),
+          ),
         ],
       ),
       body: AnimatedSwitcher(
@@ -720,9 +698,6 @@ class _AppShellState extends State<_AppShell> {
           NavigationDestination(icon: Icon(Icons.home_rounded), label: "Home"),
           NavigationDestination(icon: Icon(Icons.emoji_events_rounded), label: "Ewige"),
           NavigationDestination(icon: Icon(Icons.history_rounded), label: "Historie"),
-          NavigationDestination(icon: Icon(Icons.local_bar_rounded), label: "Drinks"),
-          NavigationDestination(icon: Icon(Icons.people_alt_rounded), label: "Spieler:innen"),
-          NavigationDestination(icon: Icon(Icons.group_work_rounded), label: "Saisons"),
           NavigationDestination(icon: Icon(Icons.menu_book_rounded), label: "Wiki"),
         ],
       ),
@@ -782,6 +757,50 @@ class _AppShellState extends State<_AppShell> {
         builder: (_) => MatchDetailScreen(
           match: match,
           players: widget.state.players,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPlayersManagement() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PlayersManagementScreen(
+          players: widget.state.players,
+          matches: widget.state.matches,
+          onCreatePlayer: _createPlayer,
+          onEditPlayer: _editPlayer,
+          onDeletePlayer: _deletePlayer,
+          onMergePlayer: _mergePlayer,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSeasonsManagement() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SeasonsManagementScreen(
+          players: widget.state.players,
+          matches: widget.state.matches,
+          seasons: widget.state.seasons,
+          currentSeasonId: widget.state.currentSeasonId,
+          onCreateSeason: _createSeason,
+          onSwitchSeason: _switchSeason,
+          onEditSeason: _editSeason,
+          onToggleArchiveSeason: _toggleArchiveSeason,
+          onDeleteSeason: _deleteSeason,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => AppSettingsScreen(
+          onOpenPlayersManagement: _openPlayersManagement,
+          onOpenSeasonsManagement: _openSeasonsManagement,
         ),
       ),
     );
@@ -1273,6 +1292,14 @@ class HomeTab extends StatelessWidget {
                   }),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Center(
+          child: Text(
+            "Willkommen zur Antifaschistischen Boule-Aktion!",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white.withAlpha(210)),
           ),
         ),
       ],
@@ -2451,6 +2478,175 @@ class MatchDetailScreen extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class AppSettingsScreen extends StatelessWidget {
+  final Future<void> Function() onOpenPlayersManagement;
+  final Future<void> Function() onOpenSeasonsManagement;
+
+  const AppSettingsScreen({
+    super.key,
+    required this.onOpenPlayersManagement,
+    required this.onOpenSeasonsManagement,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Einstellungen"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Verwaltung",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.people_alt_rounded),
+                    title: const Text("Spieler:innen verwalten"),
+                    subtitle: const Text("Namen anlegen, bearbeiten, löschen oder zusammenführen"),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: onOpenPlayersManagement,
+                  ),
+                  const Divider(),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.group_work_rounded),
+                    title: const Text("Saisons verwalten"),
+                    subtitle: const Text("Saisons anlegen, bearbeiten, archivieren oder löschen"),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: onOpenSeasonsManagement,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Bald hier",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    enabled: false,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.import_export_rounded),
+                    title: const Text("Daten exportieren / importieren"),
+                    subtitle: const Text("Kommt im nächsten Block"),
+                  ),
+                  const Divider(),
+                  ListTile(
+                    enabled: false,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.tune_rounded),
+                    title: const Text("Spielregeln & App-Verhalten"),
+                    subtitle: const Text("z. B. Zielpunktzahl, Hinweise oder Spezialmodi"),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PlayersManagementScreen extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final Future<void> Function() onCreatePlayer;
+  final Future<void> Function(Player player) onEditPlayer;
+  final Future<void> Function(Player player) onDeletePlayer;
+  final Future<void> Function(Player player) onMergePlayer;
+
+  const PlayersManagementScreen({
+    super.key,
+    required this.players,
+    required this.matches,
+    required this.onCreatePlayer,
+    required this.onEditPlayer,
+    required this.onDeletePlayer,
+    required this.onMergePlayer,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Spieler:innen verwalten"),
+      ),
+      body: PlayersTab(
+        players: players,
+        matches: matches,
+        onCreatePlayer: onCreatePlayer,
+        onEditPlayer: onEditPlayer,
+        onDeletePlayer: onDeletePlayer,
+        onMergePlayer: onMergePlayer,
+      ),
+    );
+  }
+}
+
+class SeasonsManagementScreen extends StatelessWidget {
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final List<Season> seasons;
+  final String currentSeasonId;
+  final Future<void> Function() onCreateSeason;
+  final Future<void> Function(String seasonId) onSwitchSeason;
+  final Future<void> Function(Season season) onEditSeason;
+  final Future<void> Function(Season season) onToggleArchiveSeason;
+  final Future<void> Function(Season season) onDeleteSeason;
+
+  const SeasonsManagementScreen({
+    super.key,
+    required this.players,
+    required this.matches,
+    required this.seasons,
+    required this.currentSeasonId,
+    required this.onCreateSeason,
+    required this.onSwitchSeason,
+    required this.onEditSeason,
+    required this.onToggleArchiveSeason,
+    required this.onDeleteSeason,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Saisons verwalten"),
+      ),
+      body: SeasonsTab(
+        players: players,
+        matches: matches,
+        seasons: seasons,
+        currentSeasonId: currentSeasonId,
+        onCreateSeason: onCreateSeason,
+        onSwitchSeason: onSwitchSeason,
+        onEditSeason: onEditSeason,
+        onToggleArchiveSeason: onToggleArchiveSeason,
+        onDeleteSeason: onDeleteSeason,
       ),
     );
   }
