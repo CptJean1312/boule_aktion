@@ -128,7 +128,6 @@ String drinkLabel(DrinkType t) {
     case DrinkType.bier:
       return "Bier";
     case DrinkType.none:
-    default:
       return "Nix";
   }
 }
@@ -140,7 +139,6 @@ IconData drinkIcon(DrinkType t) {
     case DrinkType.bier:
       return Icons.sports_bar_rounded;
     case DrinkType.none:
-    default:
       return Icons.block_rounded;
   }
 }
@@ -367,7 +365,7 @@ class _BootScreenState extends State<BootScreen> {
             body: Center(child: CircularProgressIndicator()),
           );
         }
-        return AppShell(state: snap.data!);
+        return _AppShell(state: snap.data!);
       },
     );
   }
@@ -407,18 +405,35 @@ List<MatchRecord> _matchesForSeason(List<MatchRecord> matches, Season season) {
       .toList();
 }
 
+List<Season> _sortedSeasons(List<Season> seasons) {
+  final sorted = [...seasons];
+  sorted.sort((a, b) {
+    if (_isOverallSeason(a) && !_isOverallSeason(b)) return -1;
+    if (!_isOverallSeason(a) && _isOverallSeason(b)) return 1;
+
+    final aArchived = a.closedAt != null;
+    final bArchived = b.closedAt != null;
+    if (aArchived != bArchived) {
+      return aArchived ? 1 : -1;
+    }
+
+    return b.createdAt.compareTo(a.createdAt);
+  });
+  return sorted;
+}
+
 /// =====================
 /// APP SHELL (Tabs)
 /// =====================
-class AppShell extends StatefulWidget {
+class _AppShell extends StatefulWidget {
   final _AppState state;
-  const AppShell({super.key, required this.state});
+  const _AppShell({required this.state});
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  State<_AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<_AppShell> {
   int index = 0;
   static const _seasonsTabIndex = 4;
 
@@ -482,7 +497,7 @@ class _AppShellState extends State<AppShell> {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
-            ...widget.state.seasons.map((season) {
+            ..._sortedSeasons(widget.state.seasons).map((season) {
               final isActive = season.id == widget.state.currentSeasonId;
               return ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -494,7 +509,7 @@ class _AppShellState extends State<AppShell> {
                 subtitle: Text(
                   _isOverallSeason(season)
                       ? "Alle lokal gespeicherten Spiele"
-                      : "${season.participantIds.length} ausgewählte Spieler:innen",
+                      : "${season.participantIds.length} ausgewählte Spieler:innen${season.closedAt != null ? " • archiviert" : ""}",
                 ),
                 onTap: () => Navigator.of(ctx).pop(season.id),
               );
@@ -561,7 +576,8 @@ class _AppShellState extends State<AppShell> {
         currentSeasonId: widget.state.currentSeasonId,
         onCreateSeason: _createSeason,
         onSwitchSeason: _switchSeason,
-        onRenameSeason: _renameSeason,
+        onEditSeason: _editSeason,
+        onToggleArchiveSeason: _toggleArchiveSeason,
         onDeleteSeason: _deleteSeason,
       ),
       WikiTab(),
@@ -584,7 +600,12 @@ class _AppShellState extends State<AppShell> {
               ),
             ),
             const SizedBox(width: 10),
-            const Text("Antifaschistische Boule Aktion"),
+            const Expanded(
+              child: Text(
+                "Antifaschistische Boule Aktion",
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         actions: [
@@ -632,7 +653,7 @@ class _AppShellState extends State<AppShell> {
         onDestinationSelected: (i) => setState(() => index = i),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.home_rounded), label: "Home"),
-          NavigationDestination(icon: Icon(Icons.emoji_events_rounded), label: "Tabelle"),
+          NavigationDestination(icon: Icon(Icons.emoji_events_rounded), label: "Ewige"),
           NavigationDestination(icon: Icon(Icons.history_rounded), label: "Historie"),
           NavigationDestination(icon: Icon(Icons.local_bar_rounded), label: "Drinks"),
           NavigationDestination(icon: Icon(Icons.group_work_rounded), label: "Saisons"),
@@ -713,44 +734,47 @@ class _AppShellState extends State<AppShell> {
     await _persist();
   }
 
-  Future<void> _renameSeason(Season season) async {
-    final controller = TextEditingController(text: season.name);
-    final newName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("Saison umbenennen"),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: "Neuer Name",
-            border: OutlineInputBorder(),
-          ),
+  Future<void> _editSeason(Season season) async {
+    final updatedSeason = await Navigator.of(context).push<Season>(
+      MaterialPageRoute(
+        builder: (_) => NewSeasonScreen(
+          players: widget.state.players,
+          initialSeason: season,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text("Abbrechen"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text("Speichern"),
-          ),
-        ],
       ),
     );
 
-    final trimmedName = newName?.trim();
-    if (trimmedName == null || trimmedName.isEmpty) return;
+    if (updatedSeason == null) return;
+
+    setState(() {
+      final index = widget.state.seasons.indexWhere((s) => s.id == season.id);
+      if (index == -1) return;
+      widget.state.seasons[index] = updatedSeason;
+    });
+    await _persist();
+  }
+
+  Future<void> _toggleArchiveSeason(Season season) async {
+    if (_isOverallSeason(season)) return;
+
+    if (season.closedAt == null) {
+      final ok = await _confirmSeasonAction(
+        title: "Saison archivieren?",
+        content:
+            "Die Saison \"${season.name}\" bleibt erhalten, wird aber als archiviert markiert.",
+        confirmLabel: "Archivieren",
+      );
+      if (!ok || !mounted) return;
+    }
 
     setState(() {
       final index = widget.state.seasons.indexWhere((s) => s.id == season.id);
       if (index == -1) return;
       widget.state.seasons[index] = Season(
         id: season.id,
-        name: trimmedName,
+        name: season.name,
         createdAt: season.createdAt,
-        closedAt: season.closedAt,
+        closedAt: season.closedAt == null ? DateTime.now() : null,
         participantIds: List<String>.from(season.participantIds),
       );
     });
@@ -892,23 +916,33 @@ class HomeTab extends StatelessWidget {
                     final winner = (m.winnerId == a.id) ? a.name : b.name;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(child: Text("${a.name} vs ${b.name}")),
-                          Text("${m.scoreA}:${m.scoreB}",
-                              style: const TextStyle(fontWeight: FontWeight.w800)),
-                          const SizedBox(width: 10),
-                          Icon(
-                            Icons.emoji_events_rounded,
-                            size: 18,
-                            color: Theme.of(context).colorScheme.primary,
+                          Row(
+                            children: [
+                              Expanded(child: Text("${a.name} vs ${b.name}")),
+                              Text("${m.scoreA}:${m.scoreB}",
+                                  style: const TextStyle(fontWeight: FontWeight.w800)),
+                              const SizedBox(width: 10),
+                              Icon(
+                                Icons.emoji_events_rounded,
+                                size: 18,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(winner),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          Text(winner),
+                          const SizedBox(height: 4),
+                          Text(
+                            _fmtDate(m.date),
+                            style: TextStyle(color: Colors.white.withAlpha(170)),
+                          ),
                         ],
                       ),
                     );
-                  }).toList(),
+                  }),
               ],
             ),
           ),
@@ -963,8 +997,13 @@ class NewMatchScreen extends StatefulWidget {
 
 class NewSeasonScreen extends StatefulWidget {
   final List<Player> players;
+  final Season? initialSeason;
 
-  const NewSeasonScreen({super.key, required this.players});
+  const NewSeasonScreen({
+    super.key,
+    required this.players,
+    this.initialSeason,
+  });
 
   @override
   State<NewSeasonScreen> createState() => _NewSeasonScreenState();
@@ -974,9 +1013,26 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
   final TextEditingController _nameController = TextEditingController();
   final Set<String> _selectedIds = <String>{};
 
+  bool get _isEditing => widget.initialSeason != null;
+
+  bool get _isOverallEdit {
+    final season = widget.initialSeason;
+    return season != null && _isOverallSeason(season);
+  }
+
   bool get _canSave {
     final name = _nameController.text.trim();
-    return name.isNotEmpty && _selectedIds.length >= 2;
+    return name.isNotEmpty && (_isOverallEdit || _selectedIds.length >= 2);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final initialSeason = widget.initialSeason;
+    if (initialSeason != null) {
+      _nameController.text = initialSeason.name;
+      _selectedIds.addAll(initialSeason.participantIds);
+    }
   }
 
   @override
@@ -999,11 +1055,11 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
     if (!_canSave) return;
     final now = DateTime.now();
     final season = Season(
-      id: "season_${now.millisecondsSinceEpoch}",
+      id: widget.initialSeason?.id ?? "season_${now.millisecondsSinceEpoch}",
       name: _nameController.text.trim(),
-      createdAt: now,
-      closedAt: null,
-      participantIds: _selectedIds.toList(),
+      createdAt: widget.initialSeason?.createdAt ?? now,
+      closedAt: widget.initialSeason?.closedAt,
+      participantIds: _isOverallEdit ? const [] : _selectedIds.toList(),
     );
     Navigator.of(context).pop(season);
   }
@@ -1012,7 +1068,7 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Neue Saison"),
+        title: Text(_isEditing ? "Saison bearbeiten" : "Neue Saison"),
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -1031,9 +1087,9 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
                   TextField(
                     controller: _nameController,
                     onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      hintText: "z. B. Erik + Maxi",
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      hintText: _isOverallEdit ? "z. B. Gesamt" : "z. B. Erik + Maxi",
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ],
@@ -1041,42 +1097,53 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    "Spieler:innen auswählen",
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    "Wähle mindestens 2 Spieler:innen für diese Saison aus.",
-                    style: TextStyle(color: Colors.white.withAlpha(190)),
-                  ),
-                  const SizedBox(height: 12),
-                  if (widget.players.isEmpty)
-                    Text(
-                      "Noch keine Spieler:innen vorhanden. Lege zuerst in der Gesamt-Saison ein Spiel an und füge dort Spieler:innen hinzu.",
-                      style: TextStyle(color: Colors.white.withAlpha(190)),
-                    )
-                  else
-                    ...widget.players.map(
-                      (player) => CheckboxListTile(
-                        value: _selectedIds.contains(player.id),
-                        onChanged: (selected) =>
-                            _togglePlayer(player.id, selected ?? false),
-                        title: Text(player.name),
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                      ),
-                    ),
-                ],
+          if (_isOverallEdit)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  "Die Über-Saison zeigt immer alle lokal gespeicherten Spiele an. Hier kannst du nur den Namen ändern.",
+                  style: TextStyle(color: Colors.white.withAlpha(190)),
+                ),
               ),
             ),
-          ),
+          if (!_isOverallEdit)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Spieler:innen auswählen",
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      "Wähle mindestens 2 Spieler:innen für diese Saison aus.",
+                      style: TextStyle(color: Colors.white.withAlpha(190)),
+                    ),
+                    const SizedBox(height: 12),
+                    if (widget.players.isEmpty)
+                      Text(
+                        "Noch keine Spieler:innen vorhanden. Lege zuerst in der Gesamt-Saison ein Spiel an und füge dort Spieler:innen hinzu.",
+                        style: TextStyle(color: Colors.white.withAlpha(190)),
+                      )
+                    else
+                      ...widget.players.map(
+                        (player) => CheckboxListTile(
+                          value: _selectedIds.contains(player.id),
+                          onChanged: (selected) =>
+                              _togglePlayer(player.id, selected ?? false),
+                          title: Text(player.name),
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
       bottomNavigationBar: SafeArea(
@@ -1084,7 +1151,7 @@ class _NewSeasonScreenState extends State<NewSeasonScreen> {
         child: FilledButton.icon(
           onPressed: _canSave ? _save : null,
           icon: const Icon(Icons.check_rounded),
-          label: const Text("Saison anlegen"),
+          label: Text(_isEditing ? "Saison speichern" : "Saison anlegen"),
         ),
       ),
     );
@@ -1490,21 +1557,23 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
       ),
     );
 
-    if (ok == true) {
-      if (!mounted) return true;
-      Navigator.of(context).pop(); // returns null -> not saved
-      return false;
-    }
-
-    return false;
+    return ok == true;
   }
 
   @override
   Widget build(BuildContext context) {
     final winnerNow = winner?.name;
 
-    return WillPopScope(
-      onWillPop: _confirmExit,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        final navigator = Navigator.of(context);
+        final shouldExit = await _confirmExit();
+        if (shouldExit) {
+          navigator.pop();
+        }
+      },
       child: Scaffold(
         appBar: AppBar(
           title: Text("${a.name} vs ${b.name}"),
@@ -1512,7 +1581,11 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
             IconButton(
               tooltip: "Abbrechen",
               onPressed: () async {
-                await _confirmExit();
+                final navigator = Navigator.of(context);
+                final shouldExit = await _confirmExit();
+                if (shouldExit) {
+                  navigator.pop();
+                }
               },
               icon: const Icon(Icons.close_rounded),
             ),
@@ -1604,7 +1677,7 @@ class _MatchPlayScreenState extends State<MatchPlayScreen> {
               const SizedBox(height: 12),
               Text(
                 "Bis 13 Punkte. Undo rettet Leben.",
-                style: TextStyle(color: Colors.white.withOpacity(0.75)),
+                style: TextStyle(color: Colors.white.withAlpha(191)),
               ),
             ],
           ),
@@ -1859,7 +1932,7 @@ class LeaderboardTab extends StatelessWidget {
                         ],
                       ),
                     );
-                  }).toList(),
+                  }),
               ],
             ),
           ),
@@ -1876,7 +1949,8 @@ class SeasonsTab extends StatelessWidget {
   final String currentSeasonId;
   final Future<void> Function() onCreateSeason;
   final Future<void> Function(String seasonId) onSwitchSeason;
-  final Future<void> Function(Season season) onRenameSeason;
+  final Future<void> Function(Season season) onEditSeason;
+  final Future<void> Function(Season season) onToggleArchiveSeason;
   final Future<void> Function(Season season) onDeleteSeason;
 
   const SeasonsTab({
@@ -1887,13 +1961,14 @@ class SeasonsTab extends StatelessWidget {
     required this.currentSeasonId,
     required this.onCreateSeason,
     required this.onSwitchSeason,
-    required this.onRenameSeason,
+    required this.onEditSeason,
+    required this.onToggleArchiveSeason,
     required this.onDeleteSeason,
   });
 
   @override
   Widget build(BuildContext context) {
-    final summaries = seasons
+    final summaries = _sortedSeasons(seasons)
         .map(
           (season) => _SeasonSummary(
             season: season,
@@ -1953,10 +2028,22 @@ class SeasonsTab extends StatelessWidget {
                           ),
                         ),
                         IconButton(
-                          tooltip: "Umbenennen",
-                          onPressed: () => onRenameSeason(season),
+                          tooltip: "Bearbeiten",
+                          onPressed: () => onEditSeason(season),
                           icon: const Icon(Icons.edit_rounded),
                         ),
+                        if (!_isOverallSeason(season))
+                          IconButton(
+                            tooltip: season.closedAt == null
+                                ? "Archivieren"
+                                : "Archivierung aufheben",
+                            onPressed: () => onToggleArchiveSeason(season),
+                            icon: Icon(
+                              season.closedAt == null
+                                  ? Icons.archive_outlined
+                                  : Icons.unarchive_rounded,
+                            ),
+                          ),
                         IconButton(
                           tooltip: _isOverallSeason(season)
                               ? "Über-Saison löschen"
@@ -1992,6 +2079,13 @@ class SeasonsTab extends StatelessWidget {
                     Text(
                       participantNames,
                       style: TextStyle(color: Colors.white.withAlpha(190)),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      season.closedAt == null
+                          ? "Status: aktiv"
+                          : "Status: archiviert seit ${_fmtDate(season.closedAt!)}",
+                      style: TextStyle(color: Colors.white.withAlpha(170)),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -2073,12 +2167,12 @@ class HistoryTab extends StatelessWidget {
                       child: Container(
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white.withOpacity(0.08)),
+                          border: Border.all(color: Colors.white.withAlpha(20)),
                         ),
                         child: ListTile(
                           title: Text("${a.name} vs ${b.name}"),
                           subtitle: Text(
-                            "${_fmtDate(m.date)} • Winner: $winnerName"
+                            "${_fmtDate(m.date)} • Sieger:in: $winnerName"
                             "${(m.rallies.isNotEmpty) ? "\nLetzte Aufnahme: ${m.rallies.last}" : ""}",
                           ),
                           trailing: Row(
@@ -2097,7 +2191,7 @@ class HistoryTab extends StatelessWidget {
                         ),
                       ),
                     );
-                  }).toList(),
+                  }),
               ],
             ),
           ),
@@ -2186,7 +2280,7 @@ class DrinksTab extends StatelessWidget {
                         ],
                       ),
                     );
-                  }).toList(),
+                  }),
               ],
             ),
           ),
@@ -2199,9 +2293,9 @@ class DrinksTab extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.06),
+        color: Colors.white.withAlpha(15),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
+        border: Border.all(color: Colors.white.withAlpha(20)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2229,10 +2323,10 @@ class _DrinkCount {
 class WikiTab extends StatelessWidget {
   WikiTab({super.key});
 
-  final List<_WikiEntry> entries = [
+  final List<_WikiEntry> _entries = [
     _WikiEntry(
       term: "Duplette",
-      short: "Zwei Kugeln pro Spieler*in. Doppelter Ärger, doppelte Liebe.",
+      short: "Zwei Kugeln pro Spieler:in. Doppelter Ärger, doppelte Liebe.",
       details:
           "In der Duplette hat jede Person zwei Kugeln. Oft die Einsteiger-Disziplin: übersichtlich, schnell, trotzdem taktisch.\n\nPro-Tipp: Wenn du nur zwei Kugeln hast, ist jede Entscheidung eine Weltanschauung.",
     ),
@@ -2319,14 +2413,14 @@ class WikiTab extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   "Fachbegriffe um mit den Boule-Atzen mithalten zu können!",
-                  style: TextStyle(color: Colors.white.withOpacity(0.75)),
+                  style: TextStyle(color: Colors.white.withAlpha(191)),
                 ),
               ],
             ),
           ),
         ),
         const SizedBox(height: 12),
-        ...entries.map(
+        ..._entries.map(
           (e) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Card(
