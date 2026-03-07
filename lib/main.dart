@@ -345,7 +345,12 @@ class _BootScreenState extends State<BootScreen> {
       await LocalStore.saveCurrentSeasonId(currentSeasonId);
     }
 
-    return _AppState(players: players, matches: matches);
+    return _AppState(
+      players: players,
+      matches: matches,
+      seasons: seasons,
+      currentSeasonId: currentSeasonId,
+    );
   }
 
   @override
@@ -367,8 +372,35 @@ class _BootScreenState extends State<BootScreen> {
 class _AppState {
   List<Player> players;
   List<MatchRecord> matches;
+  List<Season> seasons;
+  String currentSeasonId;
 
-  _AppState({required this.players, required this.matches});
+  _AppState({
+    required this.players,
+    required this.matches,
+    required this.seasons,
+    required this.currentSeasonId,
+  });
+}
+
+bool _seasonIncludesPlayer(Season season, String playerId) {
+  return season.participantIds.isEmpty || season.participantIds.contains(playerId);
+}
+
+List<Player> _playersForSeason(List<Player> players, Season season) {
+  if (season.participantIds.isEmpty) return players;
+  return players.where((player) => _seasonIncludesPlayer(season, player.id)).toList();
+}
+
+List<MatchRecord> _matchesForSeason(List<MatchRecord> matches, Season season) {
+  if (season.participantIds.isEmpty) return matches;
+  return matches
+      .where(
+        (match) =>
+            _seasonIncludesPlayer(season, match.playerAId) &&
+            _seasonIncludesPlayer(season, match.playerBId),
+      )
+      .toList();
 }
 
 /// =====================
@@ -388,20 +420,39 @@ class _AppShellState extends State<AppShell> {
   Future<void> _persist() async {
     await LocalStore.savePlayers(widget.state.players);
     await LocalStore.saveMatches(widget.state.matches);
+    await LocalStore.saveSeasons(widget.state.seasons);
+    await LocalStore.saveCurrentSeasonId(widget.state.currentSeasonId);
+  }
+
+  Season get _currentSeason {
+    return widget.state.seasons.firstWhere(
+      (season) => season.id == widget.state.currentSeasonId,
+      orElse: () => widget.state.seasons.first,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final currentSeason = _currentSeason;
+    final visiblePlayers = _playersForSeason(widget.state.players, currentSeason);
+    final visibleMatches = _matchesForSeason(widget.state.matches, currentSeason);
+
     final pages = [
       HomeTab(
-        players: widget.state.players,
-        matches: widget.state.matches,
+        seasonName: currentSeason.name,
+        players: visiblePlayers,
+        matches: visibleMatches,
         onStartMatch: _openNewMatch,
       ),
-      LeaderboardTab(players: widget.state.players, matches: widget.state.matches),
+      LeaderboardTab(
+        title: "Tabelle: ${currentSeason.name}",
+        players: visiblePlayers,
+        matches: visibleMatches,
+      ),
       HistoryTab(
-        players: widget.state.players,
-        matches: widget.state.matches,
+        title: "Historie: ${currentSeason.name}",
+        players: visiblePlayers,
+        matches: visibleMatches,
         onDelete: (id) async {
           setState(() {
             widget.state.matches.removeWhere((m) => m.id == id);
@@ -409,8 +460,13 @@ class _AppShellState extends State<AppShell> {
           await _persist();
         },
       ),
-      DrinksTab(players: widget.state.players, matches: widget.state.matches),
-    WikiTab(),];
+      DrinksTab(
+        title: "Drinks: ${currentSeason.name}",
+        players: visiblePlayers,
+        matches: visibleMatches,
+      ),
+      WikiTab(),
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -433,6 +489,25 @@ class _AppShellState extends State<AppShell> {
           ],
         ),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primary.withAlpha(35),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.primary.withAlpha(80),
+                  ),
+                ),
+                child: Text(
+                  currentSeason.name,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: "Saison reset",
             icon: const Icon(Icons.restart_alt_rounded),
@@ -492,9 +567,14 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _openNewMatch() async {
+    final currentSeason = _currentSeason;
     final result = await Navigator.of(context).push<_NewMatchResult>(
       MaterialPageRoute(
-        builder: (_) => NewMatchScreen(players: widget.state.players),
+        builder: (_) => NewMatchScreen(
+          players: widget.state.players,
+          availablePlayerIds: currentSeason.participantIds,
+          canAddPlayers: currentSeason.participantIds.isEmpty,
+        ),
       ),
     );
 
@@ -505,11 +585,13 @@ class _AppShellState extends State<AppShell> {
     });
     await LocalStore.savePlayers(widget.state.players);
 
+    final playersForMatch = _playersForSeason(widget.state.players, currentSeason);
+
     if (!mounted) return;
     final matchFinished = await Navigator.of(context).push<MatchRecord>(
       MaterialPageRoute(
         builder: (_) => MatchPlayScreen(
-          players: widget.state.players,
+          players: playersForMatch,
           playerAId: result.playerAId,
           playerBId: result.playerBId,
         ),
@@ -529,12 +611,14 @@ class _AppShellState extends State<AppShell> {
 /// HOME TAB
 /// =====================
 class HomeTab extends StatelessWidget {
+  final String seasonName;
   final List<Player> players;
   final List<MatchRecord> matches;
   final VoidCallback onStartMatch;
 
   const HomeTab({
     super.key,
+    required this.seasonName,
     required this.players,
     required this.matches,
     required this.onStartMatch,
@@ -560,7 +644,9 @@ class HomeTab extends StatelessWidget {
                       Text("Auf Schweine Werfen",
                           style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 6),
-                      Text("$totalMatches Spiele • $uniquePlayers Spieler"),
+                      Text("Saison: $seasonName"),
+                      const SizedBox(height: 4),
+                      Text("$totalMatches Spiele • $uniquePlayers Spieler:innen"),
                       const SizedBox(height: 14),
                       FilledButton.icon(
                         onPressed: onStartMatch,
@@ -651,7 +737,15 @@ class _NewMatchResult {
 
 class NewMatchScreen extends StatefulWidget {
   final List<Player> players;
-  const NewMatchScreen({super.key, required this.players});
+  final List<String> availablePlayerIds;
+  final bool canAddPlayers;
+
+  const NewMatchScreen({
+    super.key,
+    required this.players,
+    required this.availablePlayerIds,
+    required this.canAddPlayers,
+  });
 
   @override
   State<NewMatchScreen> createState() => _NewMatchScreenState();
@@ -661,6 +755,13 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
   late List<Player> localPlayers;
   String? aId;
   String? bId;
+
+  List<Player> get availablePlayers {
+    if (widget.availablePlayerIds.isEmpty) return localPlayers;
+    return localPlayers
+        .where((player) => widget.availablePlayerIds.contains(player.id))
+        .toList();
+  }
 
   @override
   void initState() {
@@ -683,7 +784,7 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text("Spieler wählen",
+                  Text("Spieler:innen wählen",
                       style: Theme.of(context).textTheme.titleLarge),
                   const SizedBox(height: 12),
                   _playerPicker(
@@ -724,26 +825,37 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text("Spieler hinzufügen",
-                      style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 12),
-                  FilledButton.tonalIcon(
-                    onPressed: _addPlayerDialog,
-                    icon: const Icon(Icons.person_add_alt_1_rounded),
-                    label: const Text("Neuer Spieler"),
-                  ),
-                  const SizedBox(height: 10),
-                  Text("Aktuell: ${localPlayers.length} Spieler"),
-                ],
+          if (widget.canAddPlayers)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text("Spieler:innen hinzufügen",
+                        style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 12),
+                    FilledButton.tonalIcon(
+                      onPressed: _addPlayerDialog,
+                      icon: const Icon(Icons.person_add_alt_1_rounded),
+                      label: const Text("Neue:r Spieler:in"),
+                    ),
+                    const SizedBox(height: 10),
+                    Text("Aktuell: ${localPlayers.length} Spieler:innen"),
+                  ],
+                ),
               ),
             ),
-          ),
+          if (!widget.canAddPlayers)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  "Diese Saison hat einen festen Kreis an Spieler:innen. Neue Spieler:innen fügst du gleich in der Saison-Verwaltung hinzu.",
+                  style: TextStyle(color: Colors.white.withAlpha(190)),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -760,8 +872,8 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
         const SizedBox(width: 12),
         Expanded(
           child: DropdownButtonFormField<String>(
-            value: value,
-            items: localPlayers
+            initialValue: value,
+            items: availablePlayers
                 .map((p) => DropdownMenuItem(value: p.id, child: Text(p.name)))
                 .toList(),
             onChanged: onChanged,
@@ -780,7 +892,7 @@ class _NewMatchScreenState extends State<NewMatchScreen> {
     final created = await showDialog<Player>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text("Neuer Spieler"),
+        title: const Text("Neue:r Spieler:in"),
         content: TextField(
           controller: controller,
           decoration: const InputDecoration(
@@ -1322,10 +1434,16 @@ class _DrinksPickScreenState extends State<DrinksPickScreen> {
 /// LEADERBOARD (ewige Tabelle)
 /// =====================
 class LeaderboardTab extends StatelessWidget {
+  final String title;
   final List<Player> players;
   final List<MatchRecord> matches;
 
-  const LeaderboardTab({super.key, required this.players, required this.matches});
+  const LeaderboardTab({
+    super.key,
+    required this.title,
+    required this.players,
+    required this.matches,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1367,8 +1485,7 @@ class LeaderboardTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text("Ewige Tabelle",
-                    style: Theme.of(context).textTheme.titleLarge),
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 if (rows.isEmpty)
                   const Text("Noch keine Daten.")
@@ -1427,12 +1544,14 @@ class _Stats {
 /// HISTORY (alle Matches, löschen)
 /// =====================
 class HistoryTab extends StatelessWidget {
+  final String title;
   final List<Player> players;
   final List<MatchRecord> matches;
   final Future<void> Function(String matchId) onDelete;
 
   const HistoryTab({
     super.key,
+    required this.title,
     required this.players,
     required this.matches,
     required this.onDelete,
@@ -1449,7 +1568,7 @@ class HistoryTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text("Historie", style: Theme.of(context).textTheme.titleLarge),
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 if (matches.isEmpty)
                   const Text("Noch keine Spiele gespeichert.")
@@ -1509,10 +1628,16 @@ String _fmtDate(DateTime d) {
 /// DRINKS TAB (ewiger Counter)
 /// =====================
 class DrinksTab extends StatelessWidget {
+  final String title;
   final List<Player> players;
   final List<MatchRecord> matches;
 
-  const DrinksTab({super.key, required this.players, required this.matches});
+  const DrinksTab({
+    super.key,
+    required this.title,
+    required this.players,
+    required this.matches,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1551,8 +1676,7 @@ class DrinksTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text("Ewiger Drink-Counter",
-                    style: Theme.of(context).textTheme.titleLarge),
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 if (rows.isEmpty)
                   const Text("Noch keine Daten.")
