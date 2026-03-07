@@ -1,6 +1,8 @@
 
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -526,6 +528,33 @@ List<MatchRecord> _dedupeMatches(List<MatchRecord> matches) {
   return _sortedMatches(byId.values.toList());
 }
 
+enum _HistoryDateRange { all, week, month, year }
+
+String _historyDateRangeLabel(_HistoryDateRange range) {
+  switch (range) {
+    case _HistoryDateRange.all:
+      return "Alles";
+    case _HistoryDateRange.week:
+      return "7 Tage";
+    case _HistoryDateRange.month:
+      return "30 Tage";
+    case _HistoryDateRange.year:
+      return "Dieses Jahr";
+  }
+}
+
+String _initialsFromName(String name) {
+  final parts = name
+      .trim()
+      .split(RegExp(r"\s+"))
+      .where((part) => part.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return "?";
+  if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+  return (parts.first.substring(0, 1) + parts.last.substring(0, 1))
+      .toUpperCase();
+}
+
 List<Season> _normalizeSeasons(
   List<Season> seasons,
   Set<String> validPlayerIds,
@@ -909,9 +938,11 @@ class _AppShellState extends State<_AppShell> {
         matches: visibleMatches,
       ),
       HistoryTab(
-        title: "Historie: ${currentSeason.name}",
-        players: visiblePlayers,
-        matches: visibleMatches,
+        title: "Historie",
+        players: widget.state.players,
+        matches: widget.state.matches,
+        seasons: widget.state.seasons,
+        initialSeasonId: widget.state.currentSeasonId,
         onOpenMatch: _openMatchDetails,
         onDelete: _deleteMatch,
       ),
@@ -1062,12 +1093,26 @@ class _AppShellState extends State<_AppShell> {
     );
   }
 
+  Future<void> _openPlayerDetails(Player player) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PlayerDetailScreen(
+          playerId: player.id,
+          players: widget.state.players,
+          matches: widget.state.matches,
+          onOpenMatch: _openMatchDetails,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openPlayersManagement() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => PlayersManagementScreen(
           getPlayers: () => widget.state.players,
           getMatches: () => widget.state.matches,
+          onOpenPlayer: _openPlayerDetails,
           onCreatePlayer: _createPlayer,
           onEditPlayer: _editPlayer,
           onDeletePlayer: _deletePlayer,
@@ -1562,7 +1607,12 @@ class HomeTab extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 if (matches.isEmpty)
-                  const Text("Noch keine Spiele gespeichert. Zeit wird’s.")
+                  const _EmptyStateCard(
+                    icon: Icons.history_toggle_off_rounded,
+                    title: "Noch keine Spiele gespeichert",
+                    body:
+                        "Die Chronik ist gerade leer. Zeit, das Schweinchen rauszuholen und Geschichte in den Schotter zu schreiben.",
+                  )
                 else
                   ...matches.take(5).map((m) {
                     final a = _playerOrUnknown(players, m.playerAId);
@@ -2809,6 +2859,446 @@ class MatchDetailScreen extends StatelessWidget {
   }
 }
 
+class PlayerDetailScreen extends StatelessWidget {
+  final String playerId;
+  final List<Player> players;
+  final List<MatchRecord> matches;
+  final ValueChanged<MatchRecord> onOpenMatch;
+
+  const PlayerDetailScreen({
+    super.key,
+    required this.playerId,
+    required this.players,
+    required this.matches,
+    required this.onOpenMatch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final player = _playerOrUnknown(players, playerId);
+    final playerMatches = _sortedMatches(
+      matches
+          .where(
+            (match) => match.playerAId == playerId || match.playerBId == playerId,
+          )
+          .toList(),
+    );
+
+    final headToHeads = <String, _HeadToHeadStats>{};
+    final drinks = _PlayerDrinkStats();
+    var wins = 0;
+
+    for (final match in playerMatches) {
+      final opponentId = match.playerAId == playerId ? match.playerBId : match.playerAId;
+      final opponent = _playerOrUnknown(players, opponentId);
+      final stats = headToHeads.putIfAbsent(
+        opponentId,
+        () => _HeadToHeadStats(opponent: opponent),
+      );
+      stats.played++;
+      if (match.winnerId == playerId) {
+        stats.wins++;
+        wins++;
+      } else {
+        stats.losses++;
+      }
+      if (stats.lastMatchAt == null || match.date.isAfter(stats.lastMatchAt!)) {
+        stats.lastMatchAt = match.date;
+        stats.lastMatch = match;
+      }
+
+      switch (match.drinks[playerId] ?? DrinkType.none) {
+        case DrinkType.pastis:
+          drinks.pastis++;
+          break;
+        case DrinkType.bier:
+          drinks.bier++;
+          break;
+        case DrinkType.none:
+          drinks.nix++;
+          break;
+      }
+    }
+
+    final losses = playerMatches.length - wins;
+    final winRate = playerMatches.isEmpty ? 0.0 : wins / playerMatches.length;
+    final directDuels = headToHeads.values.toList()
+      ..sort((a, b) {
+        final playedDiff = b.played.compareTo(a.played);
+        if (playedDiff != 0) return playedDiff;
+        return b.wins.compareTo(a.wins);
+      });
+    final favoriteOpponent = directDuels.isEmpty ? null : directDuels.first;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(player.name),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 26,
+                        backgroundColor:
+                            Theme.of(context).colorScheme.primary.withAlpha(45),
+                        child: Text(
+                          _initialsFromName(player.name),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 18,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              player.name,
+                              style: Theme.of(context).textTheme.headlineSmall,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              "Persönliche Lage im Wurfkollektiv.",
+                              style: TextStyle(color: Colors.white.withAlpha(190)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _statPill(
+                        context,
+                        icon: Icons.sports_handball_rounded,
+                        label: "Spiele",
+                        value: "${playerMatches.length}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.emoji_events_rounded,
+                        label: "Siege",
+                        value: "$wins",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.flag_outlined,
+                        label: "Niederlagen",
+                        value: "$losses",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.percent_rounded,
+                        label: "Quote",
+                        value: "${(winRate * 100).toStringAsFixed(0)}%",
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (favoriteOpponent != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Lieblingsgegner:in",
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      "${favoriteOpponent.opponent.name} war bisher ${favoriteOpponent.played} Mal am Start.",
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      "Bilanz: ${favoriteOpponent.wins}-${favoriteOpponent.losses}"
+                      "${favoriteOpponent.lastMatchAt != null ? " • letztes Duell ${_fmtDate(favoriteOpponent.lastMatchAt!)}" : ""}",
+                      style: TextStyle(color: Colors.white.withAlpha(190)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (favoriteOpponent != null) const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Durstprotokoll",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _statPill(
+                        context,
+                        icon: Icons.sports_bar_rounded,
+                        label: "Bier",
+                        value: "${drinks.bier}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.local_bar_rounded,
+                        label: "Pastis",
+                        value: "${drinks.pastis}",
+                      ),
+                      _statPill(
+                        context,
+                        icon: Icons.block_rounded,
+                        label: "Nix",
+                        value: "${drinks.nix}",
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Direkte Duelle",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  if (directDuels.isEmpty)
+                    const Text(
+                      "Noch keine direkten Duelle gespeichert. Gerade herrscht also Frieden auf dem Platz.",
+                    )
+                  else
+                    ...directDuels.map(
+                      (duel) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: duel.lastMatch == null
+                              ? null
+                              : () => onOpenMatch(duel.lastMatch!),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    duel.opponent.name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  "${duel.wins}-${duel.losses}",
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  "${duel.played} Spiele",
+                                  style: TextStyle(
+                                    color: Colors.white.withAlpha(180),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Letzte Gefechte",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  if (playerMatches.isEmpty)
+                    const Text(
+                      "Noch keine Matches im Archiv. Der Klassenkampf auf Schotter wartet.",
+                    )
+                  else
+                    ...playerMatches.take(6).map((match) {
+                      final playerA = _playerOrUnknown(players, match.playerAId);
+                      final playerB = _playerOrUnknown(players, match.playerBId);
+                      final won = match.winnerId == playerId;
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => onOpenMatch(match),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text("${playerA.name} vs ${playerB.name}"),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        _fmtDate(match.date),
+                                        style: TextStyle(
+                                          color: Colors.white.withAlpha(180),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  "${match.scoreA}:${match.scoreB}",
+                                  style: const TextStyle(fontWeight: FontWeight.w900),
+                                ),
+                                const SizedBox(width: 10),
+                                Icon(
+                                  won
+                                      ? Icons.emoji_events_rounded
+                                      : Icons.shield_outlined,
+                                  color: won
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Colors.white.withAlpha(180),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statPill(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withAlpha(20)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Text(
+            "$label $value",
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeadToHeadStats {
+  final Player opponent;
+  int played = 0;
+  int wins = 0;
+  int losses = 0;
+  DateTime? lastMatchAt;
+  MatchRecord? lastMatch;
+
+  _HeadToHeadStats({required this.opponent});
+}
+
+class _PlayerDrinkStats {
+  int bier = 0;
+  int pastis = 0;
+  int nix = 0;
+}
+
+class _EmptyStateCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+
+  const _EmptyStateCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
+            Icon(
+              icon,
+              size: 36,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              body,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white.withAlpha(190)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class AppSettingsScreen extends StatefulWidget {
   final AppSettingsData initialSettings;
   final AppSettingsData Function() getCurrentSettings;
@@ -3114,6 +3604,8 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
   late final TextEditingController _exportController;
   final TextEditingController _importController = TextEditingController();
   bool _importing = false;
+  String? _lastExportPath;
+  String? _selectedImportPath;
 
   @override
   void initState() {
@@ -3132,8 +3624,41 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
     await Clipboard.setData(ClipboardData(text: widget.exportJson));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Export-JSON in die Zwischenablage kopiert.")),
+      const SnackBar(content: Text("Archiv-JSON in die Zwischenablage kopiert.")),
     );
+  }
+
+  Future<void> _exportToFile() async {
+    try {
+      final savePath = await FilePicker.platform.saveFile(
+        dialogTitle: "Archivdatei speichern",
+        fileName: _defaultBackupFileName(),
+        type: FileType.custom,
+        allowedExtensions: const ["json"],
+      );
+
+      if (savePath == null) return;
+
+      final file = File(savePath);
+      await file.writeAsString(widget.exportJson);
+
+      if (!mounted) return;
+      setState(() {
+        _lastExportPath = savePath;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Archivdatei gespeichert: $savePath")),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            "Datei-Export hat gerade nicht geklappt. Nutze sonst weiter das JSON-Backup.",
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _pasteClipboard() async {
@@ -3142,7 +3667,40 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
     if (text == null || text.trim().isEmpty) return;
     setState(() {
       _importController.text = text;
+      _selectedImportPath = null;
     });
+  }
+
+  Future<void> _pickImportFile() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: false,
+        type: FileType.custom,
+        allowedExtensions: const ["json"],
+      );
+
+      final path = result?.files.single.path;
+      if (path == null) return;
+
+      final raw = await File(path).readAsString();
+      if (!mounted) return;
+      setState(() {
+        _selectedImportPath = path;
+        _importController.text = raw;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Archivdatei geladen: $path")),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            "Datei-Import hat gerade nicht geklappt. Dann lieber klassisch per JSON.",
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _runImport() async {
@@ -3243,6 +3801,19 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                     icon: const Icon(Icons.copy_rounded),
                     label: const Text("Archiv-JSON kopieren"),
                   ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _exportToFile,
+                    icon: const Icon(Icons.save_alt_rounded),
+                    label: const Text("Als Datei speichern"),
+                  ),
+                  if (_lastExportPath != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      "Letzter Export: $_lastExportPath",
+                      style: TextStyle(color: Colors.white.withAlpha(180)),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -3263,6 +3834,13 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                     "Füge hier ein exportiertes JSON ein. Der Import überschreibt den aktuellen lokalen Stand komplett.",
                     style: TextStyle(color: Colors.white.withAlpha(190)),
                   ),
+                  if (_selectedImportPath != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      "Geladene Datei: $_selectedImportPath",
+                      style: TextStyle(color: Colors.white.withAlpha(180)),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: _importController,
@@ -3285,15 +3863,24 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _importing ? null : _runImport,
-                          icon: const Icon(Icons.download_rounded),
-                          label: Text(
-                            _importing ? "Import läuft..." : "Import starten",
-                          ),
+                        child: OutlinedButton.icon(
+                          onPressed: _importing ? null : _pickImportFile,
+                          icon: const Icon(Icons.folder_open_rounded),
+                          label: const Text("Datei wählen"),
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _importing ? null : _runImport,
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text(
+                        _importing ? "Import läuft..." : "Import starten",
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -3333,7 +3920,7 @@ class AppInfoScreen extends StatelessWidget {
       ),
       (
         "Datenhaltung",
-        "Alles bleibt lokal auf dem Gerät. Export und Import laufen über JSON, also über ein Format, das weniger nervt als proprietärer Quatsch."
+        "Alles bleibt lokal auf dem Gerät. Export und Import laufen als JSON oder direkt über Archivdateien, also ohne Cloud-Gehabe und proprietären Quatsch."
       ),
       (
         "Bestätigungen",
@@ -3400,6 +3987,7 @@ class AppInfoScreen extends StatelessWidget {
 class PlayersManagementScreen extends StatefulWidget {
   final List<Player> Function() getPlayers;
   final List<MatchRecord> Function() getMatches;
+  final Future<void> Function(Player player) onOpenPlayer;
   final Future<void> Function() onCreatePlayer;
   final Future<void> Function(Player player) onEditPlayer;
   final Future<void> Function(Player player) onDeletePlayer;
@@ -3409,6 +3997,7 @@ class PlayersManagementScreen extends StatefulWidget {
     super.key,
     required this.getPlayers,
     required this.getMatches,
+    required this.onOpenPlayer,
     required this.onCreatePlayer,
     required this.onEditPlayer,
     required this.onDeletePlayer,
@@ -3444,6 +4033,7 @@ class _PlayersManagementScreenState extends State<PlayersManagementScreen> {
       body: PlayersTab(
         players: widget.getPlayers(),
         matches: widget.getMatches(),
+        onOpenPlayer: widget.onOpenPlayer,
         onCreatePlayer: () => _runAndRefresh(widget.onCreatePlayer),
         onEditPlayer: (player) =>
             _runWithPlayerAndRefresh(widget.onEditPlayer, player),
@@ -3533,6 +4123,7 @@ class _SeasonsManagementScreenState extends State<SeasonsManagementScreen> {
 class PlayersTab extends StatelessWidget {
   final List<Player> players;
   final List<MatchRecord> matches;
+  final Future<void> Function(Player player) onOpenPlayer;
   final Future<void> Function() onCreatePlayer;
   final Future<void> Function(Player player) onEditPlayer;
   final Future<void> Function(Player player) onDeletePlayer;
@@ -3542,6 +4133,7 @@ class PlayersTab extends StatelessWidget {
     super.key,
     required this.players,
     required this.matches,
+    required this.onOpenPlayer,
     required this.onCreatePlayer,
     required this.onEditPlayer,
     required this.onDeletePlayer,
@@ -3586,7 +4178,7 @@ class PlayersTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  "${sortedPlayers.length} Namen in der App. Hier bearbeitest, löschst oder führst du sie zusammen.",
+                  "${sortedPlayers.length} Namen in der App. Tipp auf eine Spieler:in für Bilanz, direkte Duelle und den ganz persönlichen Durstbericht.",
                   style: TextStyle(color: Colors.white.withAlpha(190)),
                 ),
                 const SizedBox(height: 14),
@@ -3601,11 +4193,11 @@ class PlayersTab extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         if (sortedPlayers.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text("Noch keine Spieler:innen gespeichert."),
-            ),
+          const _EmptyStateCard(
+            icon: Icons.people_alt_rounded,
+            title: "Noch kein Wurfkollektiv eingetragen",
+            body:
+                "Lege die ersten Spieler:innen an, damit die ewige Tabelle nicht wie eine verlassene Vollversammlung aussieht.",
           )
         else
           ...sortedPlayers.map((player) {
@@ -3617,6 +4209,15 @@ class PlayersTab extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 12),
               child: Card(
                 child: ListTile(
+                  onTap: () => onOpenPlayer(player),
+                  leading: CircleAvatar(
+                    backgroundColor:
+                        Theme.of(context).colorScheme.primary.withAlpha(40),
+                    child: Text(
+                      _initialsFromName(player.name),
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
                   title: Text(
                     player.name,
                     style: const TextStyle(fontWeight: FontWeight.w800),
@@ -3736,8 +4337,20 @@ class SeasonsTab extends StatelessWidget {
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Card(
-              child: Padding(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
                 padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  color: isActive
+                      ? Theme.of(context).colorScheme.primary.withAlpha(18)
+                      : null,
+                  border: Border.all(
+                    color: isActive
+                        ? Theme.of(context).colorScheme.primary.withAlpha(120)
+                        : Colors.white.withAlpha(18),
+                  ),
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -3773,27 +4386,32 @@ class SeasonsTab extends StatelessWidget {
                           onPressed: () => onDeleteSeason(season),
                           icon: const Icon(Icons.delete_outline_rounded),
                         ),
-                        if (isActive)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withAlpha(35),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: const Text(
-                              "Aktiv",
-                              style: TextStyle(fontWeight: FontWeight.w800),
-                            ),
-                          ),
                       ],
                     ),
                     const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _seasonStatusPill(
+                          context,
+                          label: isActive ? "Gerade aktiv" : "Wählbar",
+                          highlighted: isActive,
+                        ),
+                        _seasonStatusPill(
+                          context,
+                          label: _isOverallSeason(season)
+                              ? "Gesamt-Archiv"
+                              : "Filter-Bündnis",
+                        ),
+                        if (season.closedAt != null)
+                          _seasonStatusPill(
+                            context,
+                            label: "Archiviert",
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     Text(
                       "${summary.matches.length} Spiele • ${summary.players.length} Spieler:innen",
                     ),
@@ -3805,7 +4423,7 @@ class SeasonsTab extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       season.closedAt == null
-                          ? "Status: aktiv"
+                          ? "Status: aktiv und wurfbereit"
                           : "Status: archiviert seit ${_fmtDate(season.closedAt!)}",
                       style: TextStyle(color: Colors.white.withAlpha(170)),
                     ),
@@ -3831,6 +4449,31 @@ class SeasonsTab extends StatelessWidget {
       ],
     );
   }
+
+  Widget _seasonStatusPill(
+    BuildContext context, {
+    required String label,
+    bool highlighted = false,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? Theme.of(context).colorScheme.primary.withAlpha(40)
+            : Colors.white.withAlpha(10),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: highlighted
+              ? Theme.of(context).colorScheme.primary.withAlpha(120)
+              : Colors.white.withAlpha(18),
+        ),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontWeight: FontWeight.w800),
+      ),
+    );
+  }
 }
 
 class _Stats {
@@ -3847,10 +4490,12 @@ class _Stats {
 /// =====================
 /// HISTORY (alle Matches, löschen)
 /// =====================
-class HistoryTab extends StatelessWidget {
+class HistoryTab extends StatefulWidget {
   final String title;
   final List<Player> players;
   final List<MatchRecord> matches;
+  final List<Season> seasons;
+  final String initialSeasonId;
   final ValueChanged<MatchRecord> onOpenMatch;
   final Future<void> Function(MatchRecord match) onDelete;
 
@@ -3859,12 +4504,99 @@ class HistoryTab extends StatelessWidget {
     required this.title,
     required this.players,
     required this.matches,
+    required this.seasons,
+    required this.initialSeasonId,
     required this.onOpenMatch,
     required this.onDelete,
   });
 
   @override
+  State<HistoryTab> createState() => _HistoryTabState();
+}
+
+class _HistoryTabState extends State<HistoryTab> {
+  late final TextEditingController _searchController;
+  late String _selectedSeasonId;
+  String? _selectedPlayerId;
+  _HistoryDateRange _selectedDateRange = _HistoryDateRange.all;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController();
+    _selectedSeasonId = widget.initialSeasonId;
+  }
+
+  @override
+  void didUpdateWidget(covariant HistoryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSeasonId != widget.initialSeasonId) {
+      _selectedSeasonId = widget.initialSeasonId;
+    }
+    if (!widget.seasons.any((season) => season.id == _selectedSeasonId)) {
+      _selectedSeasonId = widget.seasons.first.id;
+    }
+    if (_selectedPlayerId != null &&
+        !widget.players.any((player) => player.id == _selectedPlayerId)) {
+      _selectedPlayerId = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final selectedSeason = widget.seasons.firstWhere(
+      (season) => season.id == _selectedSeasonId,
+      orElse: () => widget.seasons.first,
+    );
+    final seasonPlayers = _playersForSeason(widget.players, selectedSeason);
+    final effectivePlayerId = seasonPlayers.any(
+      (player) => player.id == _selectedPlayerId,
+    )
+        ? _selectedPlayerId
+        : null;
+    final query = _searchController.text.trim().toLowerCase();
+    final now = DateTime.now();
+    final cutoff = switch (_selectedDateRange) {
+      _HistoryDateRange.all => null,
+      _HistoryDateRange.week => now.subtract(const Duration(days: 7)),
+      _HistoryDateRange.month => now.subtract(const Duration(days: 30)),
+      _HistoryDateRange.year => DateTime(now.year, 1, 1),
+    };
+
+    final filteredMatches = _sortedMatches(
+      _matchesForSeason(widget.matches, selectedSeason).where((match) {
+        if (effectivePlayerId != null &&
+            match.playerAId != effectivePlayerId &&
+            match.playerBId != effectivePlayerId) {
+          return false;
+        }
+        if (cutoff != null && match.date.isBefore(cutoff)) {
+          return false;
+        }
+        if (query.isEmpty) return true;
+
+        final playerA = _playerOrUnknown(widget.players, match.playerAId).name.toLowerCase();
+        final playerB = _playerOrUnknown(widget.players, match.playerBId).name.toLowerCase();
+        final winner = _playerOrUnknown(widget.players, match.winnerId).name.toLowerCase();
+        final haystack = [
+          playerA,
+          playerB,
+          winner,
+          _fmtDate(match.date).toLowerCase(),
+          "${match.scoreA}:${match.scoreB}",
+          if (match.rallies.isNotEmpty) match.rallies.last.toLowerCase(),
+        ].join(" ");
+
+        return haystack.contains(query);
+      }).toList(),
+    );
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -3874,14 +4606,122 @@ class HistoryTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                Text(widget.title, style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  "${filteredMatches.length} Treffer im Archiv. Such nach Namen, Scores oder der letzten Aufnahme und filtere nach Bündnis, Person oder Zeitraum.",
+                  style: TextStyle(color: Colors.white.withAlpha(190)),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _searchController,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search_rounded),
+                    hintText: "Suche nach Spieler:innen, Score oder Aufnahmelog",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
                 const SizedBox(height: 12),
-                if (matches.isEmpty)
-                  const Text("Noch keine Spiele gespeichert.")
-                else
-                  ...matches.map((m) {
-                    final a = _playerOrUnknown(players, m.playerAId);
-                    final b = _playerOrUnknown(players, m.playerBId);
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey("history-season-$_selectedSeasonId"),
+                        initialValue: _selectedSeasonId,
+                        decoration: const InputDecoration(
+                          labelText: "Saison",
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: _sortedSeasons(widget.seasons)
+                            .map(
+                              (season) => DropdownMenuItem(
+                                value: season.id,
+                                child: Text(season.name),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() {
+                            _selectedSeasonId = value;
+                            _selectedPlayerId = null;
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String?>(
+                        key: ValueKey("history-player-$effectivePlayerId"),
+                        initialValue: effectivePlayerId,
+                        decoration: const InputDecoration(
+                          labelText: "Spieler:in",
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text("Alle Spieler:innen"),
+                          ),
+                          ..._sortedPlayers(seasonPlayers).map(
+                            (player) => DropdownMenuItem<String?>(
+                              value: player.id,
+                              child: Text(player.name),
+                            ),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          setState(() {
+                            _selectedPlayerId = value;
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _HistoryDateRange.values
+                      .map(
+                        (range) => ChoiceChip(
+                          label: Text(_historyDateRangeLabel(range)),
+                          selected: _selectedDateRange == range,
+                          onSelected: (_) {
+                            setState(() {
+                              _selectedDateRange = range;
+                            });
+                          },
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          child: filteredMatches.isEmpty
+              ? const _EmptyStateCard(
+                  key: ValueKey("history-empty"),
+                  icon: Icons.history_toggle_off_rounded,
+                  title: "Gerade keine Treffer",
+                  body:
+                      "Für diese Filterlage liegt im Archiv nichts rum. Wechsel das Bündnis oder lockere die Suche, dann taucht wieder Material auf.",
+                )
+              : Column(
+                  key: ValueKey(
+                    "history-${filteredMatches.length}-$effectivePlayerId-${_selectedDateRange.name}-${selectedSeason.id}-$query",
+                  ),
+                  children: filteredMatches.map((m) {
+                    final a = _playerOrUnknown(widget.players, m.playerAId);
+                    final b = _playerOrUnknown(widget.players, m.playerBId);
                     final winnerName = m.winnerId == a.id ? a.name : b.name;
 
                     return Padding(
@@ -3892,7 +4732,7 @@ class HistoryTab extends StatelessWidget {
                           border: Border.all(color: Colors.white.withAlpha(20)),
                         ),
                         child: ListTile(
-                          onTap: () => onOpenMatch(m),
+                          onTap: () => widget.onOpenMatch(m),
                           title: Text("${a.name} vs ${b.name}"),
                           subtitle: Text(
                             "${_fmtDate(m.date)} • Sieger:in: $winnerName"
@@ -3901,12 +4741,14 @@ class HistoryTab extends StatelessWidget {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text("${m.scoreA}:${m.scoreB}",
-                                  style: const TextStyle(fontWeight: FontWeight.w900)),
+                              Text(
+                                "${m.scoreA}:${m.scoreB}",
+                                style: const TextStyle(fontWeight: FontWeight.w900),
+                              ),
                               const SizedBox(width: 10),
                               IconButton(
                                 tooltip: "Löschen",
-                                onPressed: () => onDelete(m),
+                                onPressed: () => widget.onDelete(m),
                                 icon: const Icon(Icons.delete_outline_rounded),
                               ),
                             ],
@@ -3914,10 +4756,8 @@ class HistoryTab extends StatelessWidget {
                         ),
                       ),
                     );
-                  }),
-              ],
-            ),
-          ),
+                  }).toList(),
+                ),
         ),
       ],
     );
@@ -3927,6 +4767,12 @@ class HistoryTab extends StatelessWidget {
 String _fmtDate(DateTime d) {
   String two(int x) => x.toString().padLeft(2, "0");
   return "${two(d.day)}.${two(d.month)}.${d.year} ${two(d.hour)}:${two(d.minute)}";
+}
+
+String _defaultBackupFileName() {
+  final now = DateTime.now();
+  String two(int x) => x.toString().padLeft(2, "0");
+  return "antifaschistische_boule_aktion_${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}.json";
 }
 
 /// =====================
