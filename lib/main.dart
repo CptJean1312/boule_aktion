@@ -359,6 +359,16 @@ class LocalStore {
     await prefs.setString(_settingsKey, jsonEncode(settings.toJson()));
   }
 
+  static Future<void> clearAllData() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_playersKey);
+    await prefs.remove(_matchesKey);
+    await prefs.remove(_seasonsKey);
+    await prefs.remove(_currentSeasonIdKey);
+    await prefs.remove(_settingsKey);
+    await clearLegacySeasonMatches();
+  }
+
   static Future<List<MatchRecord>> loadMatches() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_matchesKey);
@@ -691,8 +701,11 @@ class _AppShellState extends State<_AppShell> {
     required String title,
     required String content,
     required String confirmLabel,
+    bool forceDialog = false,
   }) async {
-    if (!widget.state.settings.confirmDialogsEnabled) return true;
+    if (!forceDialog && !widget.state.settings.confirmDialogsEnabled) {
+      return true;
+    }
 
     final ok = await showDialog<bool>(
       context: context,
@@ -825,6 +838,55 @@ class _AppShellState extends State<_AppShell> {
       widget.state.matches.removeWhere((entry) => entry.id == match.id);
     });
     await _persist();
+  }
+
+  Future<void> _resetAllLocalData() async {
+    final firstConfirm = await _confirmSeasonAction(
+      title: "Danger Zone: Alles plattmachen?",
+      content:
+          "Damit fliegen alle lokal gespeicherten Spieler:innen, Spiele, Saisons und Einstellungen raus. Übrig bleibt nur eine frische Gesamt-Saison.",
+      confirmLabel: "Weiter",
+      forceDialog: true,
+    );
+    if (!firstConfirm || !mounted) return;
+
+    final secondConfirm = await _confirmSeasonAction(
+      title: "Wirklich alles?",
+      content:
+          "Das ist kein kleiner Frühjahrsputz, das ist digitale Enteignung deines eigenen Archivs. Wenn du weitermachst, ist die lokale Historie weg.",
+      confirmLabel: "Ja, wirklich",
+      forceDialog: true,
+    );
+    if (!secondConfirm || !mounted) return;
+
+    final thirdConfirm = await _confirmSeasonAction(
+      title: "Letzte Nachfrage aus dem Wurfkollektiv",
+      content:
+          "Kein Markt, keine Gnade: Nach diesem Klick sind die lokalen Daten Geschichte. Falls du noch zögerst, zieh lieber erst ein Backup.",
+      confirmLabel: "Alles zurücksetzen",
+      forceDialog: true,
+    );
+    if (!thirdConfirm || !mounted) return;
+
+    final freshOverallSeason = _buildOverallSeason();
+    setState(() {
+      widget.state.players = [];
+      widget.state.matches = [];
+      widget.state.seasons = [freshOverallSeason];
+      widget.state.currentSeasonId = freshOverallSeason.id;
+      widget.state.settings = const AppSettingsData.defaults();
+      index = 0;
+    });
+
+    await LocalStore.clearAllData();
+    await _persist();
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Lokale Daten kollektiv abgeräumt. Frischer Start."),
+      ),
+    );
   }
 
   @override
@@ -1047,9 +1109,10 @@ class _AppShellState extends State<_AppShell> {
                   exportJson: _buildExportJson(),
                   onImportJson: _importBackupJson,
                 ),
-              ),
-            );
-          },
+                ),
+              );
+            },
+          onResetLocalData: _resetAllLocalData,
           onOpenPlayersManagement: _openPlayersManagement,
           onOpenSeasonsManagement: _openSeasonsManagement,
         ),
@@ -2751,6 +2814,7 @@ class AppSettingsScreen extends StatefulWidget {
   final AppSettingsData Function() getCurrentSettings;
   final Future<void> Function(AppSettingsData settings) onUpdateSettings;
   final Future<void> Function() onOpenDataTransfer;
+  final Future<void> Function() onResetLocalData;
   final Future<void> Function() onOpenPlayersManagement;
   final Future<void> Function() onOpenSeasonsManagement;
 
@@ -2760,6 +2824,7 @@ class AppSettingsScreen extends StatefulWidget {
     required this.getCurrentSettings,
     required this.onUpdateSettings,
     required this.onOpenDataTransfer,
+    required this.onResetLocalData,
     required this.onOpenPlayersManagement,
     required this.onOpenSeasonsManagement,
   });
@@ -2846,7 +2911,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "Verwaltung",
+                    "Kollektive Verwaltung",
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 12),
@@ -2855,7 +2920,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     leading: const Icon(Icons.people_alt_rounded),
                     title: const Text("Spieler:innen verwalten"),
                     subtitle: const Text(
-                      "Namen anlegen, bearbeiten, löschen oder zusammenführen",
+                      "Namen organisieren, Dubletten auflösen und das Wurfkollektiv sortieren.",
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: widget.onOpenPlayersManagement,
@@ -2866,7 +2931,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     leading: const Icon(Icons.group_work_rounded),
                     title: const Text("Saisons verwalten"),
                     subtitle: const Text(
-                      "Saisons anlegen, bearbeiten, archivieren oder löschen",
+                      "Bündnisse anlegen, umbenennen, archivieren oder bei Bedarf wieder einstampfen.",
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: widget.onOpenSeasonsManagement,
@@ -2883,7 +2948,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "Spielregeln & Verhalten",
+                    "Regeln des Wurfbetriebs",
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 12),
@@ -2892,7 +2957,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     leading: const Icon(Icons.flag_rounded),
                     title: const Text("Zielpunktzahl"),
                     subtitle: Text(
-                      "Ein Spiel endet bei ${_settings.targetScore} Punkten.",
+                      "Ein Match ist durch, wenn jemand ${_settings.targetScore} Punkte erreicht.",
                     ),
                     trailing: Text(
                       "${_settings.targetScore}",
@@ -2906,7 +2971,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     secondary: const Icon(Icons.local_bar_rounded),
                     title: const Text("Drinks abfragen"),
                     subtitle: const Text(
-                      "Zeigt nach Spielende den Drink-Schritt an.",
+                      "Fragt nach dem Match solidarisch nach Bier, Pastis oder stabilem Nix.",
                     ),
                     value: _settings.drinksEnabled,
                     onChanged: _saving
@@ -2921,7 +2986,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     secondary: const Icon(Icons.warning_amber_rounded),
                     title: const Text("Bestätigungsdialoge"),
                     subtitle: const Text(
-                      "Steuert Lösch-, Archiv- und Abbruchdialoge. Der Import fragt weiterhin separat nach.",
+                      "Steuert Rückfragen bei Abbruch, Archiv und Löschaktionen. Import und Total-Reset fragen trotzdem extra nach.",
                     ),
                     value: _settings.confirmDialogsEnabled,
                     onChanged: _saving
@@ -2944,7 +3009,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "Daten",
+                    "Daten-Selbstverteidigung",
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 12),
@@ -2953,11 +3018,68 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                     leading: const Icon(Icons.import_export_rounded),
                     title: const Text("Daten exportieren / importieren"),
                     subtitle: const Text(
-                      "Backup als JSON kopieren oder vorhandene Daten einspielen.",
+                      "Zieh dir ein JSON-Backup oder spiele ein bestehendes Archiv wieder ein.",
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () async {
                       await widget.onOpenDataTransfer();
+                      if (!mounted) return;
+                      setState(() {
+                        _settings = widget.getCurrentSettings();
+                      });
+                    },
+                  ),
+                  const Divider(),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.info_outline_rounded),
+                    title: const Text("App-Infos & Regeln"),
+                    subtitle: const Text(
+                      "Kurzer Überblick zu Gesamt-Saison, Unter-Saisons, Export und Wurfregeln.",
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => AppInfoScreen(settings: _settings),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Danger Zone",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Hier wohnt der große rote Knopf. Erst Backup ziehen, dann handeln.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.delete_forever_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text("Lokale Daten komplett zurücksetzen"),
+                    subtitle: const Text(
+                      "Entfernt Spieler:innen, Spiele, Saisons und Einstellungen vom Gerät.",
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      await widget.onResetLocalData();
                       if (!mounted) return;
                       setState(() {
                         _settings = widget.getCurrentSettings();
@@ -3085,7 +3207,7 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Daten transferieren"),
+        title: const Text("Daten-Selbstverteidigung"),
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -3102,7 +3224,7 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    "Kopiere das aktuelle Backup-JSON für einen lokalen Export.",
+                    "Hier liegt dein aktuelles Archiv. Lokal, direkt, ohne Cloud-Gelaber.",
                     style: TextStyle(color: Colors.white.withAlpha(190)),
                   ),
                   const SizedBox(height: 12),
@@ -3119,7 +3241,7 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                   FilledButton.icon(
                     onPressed: _copyExportJson,
                     icon: const Icon(Icons.copy_rounded),
-                    label: const Text("Export-JSON kopieren"),
+                    label: const Text("Archiv-JSON kopieren"),
                   ),
                 ],
               ),
@@ -3138,7 +3260,7 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    "Füge hier ein exportiertes JSON ein. Der Import ersetzt alle lokalen Daten.",
+                    "Füge hier ein exportiertes JSON ein. Der Import überschreibt den aktuellen lokalen Stand komplett.",
                     style: TextStyle(color: Colors.white.withAlpha(190)),
                   ),
                   const SizedBox(height: 12),
@@ -3158,7 +3280,7 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                         child: OutlinedButton.icon(
                           onPressed: _importing ? null : _pasteClipboard,
                           icon: const Icon(Icons.content_paste_go_rounded),
-                          label: const Text("Zwischenablage einfügen"),
+                          label: const Text("Aus Zwischenablage"),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -3174,6 +3296,98 @@ class _DataTransferScreenState extends State<DataTransferScreen> {
                     ],
                   ),
                 ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AppInfoScreen extends StatelessWidget {
+  final AppSettingsData settings;
+
+  const AppInfoScreen({super.key, required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = [
+      (
+        "Gesamt-Saison",
+        "Die Gesamt-Saison ist das ewige Archiv. Dort landen alle lokal eingetragenen Matches, ohne Ausnahme und ohne bürgerlichen Formularfetisch."
+      ),
+      (
+        "Unter-Saisons",
+        "Unter-Saisons sind gespeicherte Filter-Bündnisse. Sie zeigen nur Spiele zwischen den ausgewählten Spieler:innen und bauen darauf ihre eigene ewige Tabelle."
+      ),
+      (
+        "Match-Regeln",
+        "Aktuell endet ein Match bei ${settings.targetScore} Punkten. Undo bleibt aktiv, damit hektische Würfe nicht zur historischen Fälschung werden."
+      ),
+      (
+        "Drinks & Nachspiel",
+        settings.drinksEnabled
+            ? "Der Drink-Schritt ist gerade aktiv. Nach jedem Match fragt die App stabil nach Bier, Pastis oder gepflegtem Nix."
+            : "Der Drink-Schritt ist gerade deaktiviert. Matches werden direkt gespeichert, ganz ohne Thekenprotokoll."
+      ),
+      (
+        "Datenhaltung",
+        "Alles bleibt lokal auf dem Gerät. Export und Import laufen über JSON, also über ein Format, das weniger nervt als proprietärer Quatsch."
+      ),
+      (
+        "Bestätigungen",
+        settings.confirmDialogsEnabled
+            ? "Lösch-, Archiv- und Abbruchaktionen fragen aktuell nach. Die App vertraut dir, aber nicht blind."
+            : "Die normalen Rückfragen sind ausgeschaltet. Nur Import und Total-Reset ziehen weiterhin die Notbremse mit Extra-Nachfrage."
+      ),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("App-Infos & Regeln"),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Was hier abgeht",
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    "Kurze Lagebesprechung zur Antifaschistischen Boule-Aktion: lokal organisiert, kollektiv lesbar und ohne Datensilo-Murks.",
+                    style: TextStyle(color: Colors.white.withAlpha(190)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          ...entries.map(
+            (entry) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        entry.$1,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(entry.$2),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
